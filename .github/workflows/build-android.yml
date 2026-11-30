@@ -3,8 +3,16 @@ name: Vaporwave Runner 9000 - Android AAB Builder
 on:
   workflow_dispatch:
     inputs:
+      target_app:
+        description: 'Fleet App to Build'
+        required: true
+        type: choice
+        default: 'logisim-lite'
+        options:
+          - 'logisim-lite'
+          - 'stem-studio'
       branch:
-        description: 'Git branch of ntropey/logisim_revisited'
+        description: 'Git branch of target repository'
         required: true
         default: 'main'
       version_code:
@@ -18,16 +26,40 @@ on:
 
 jobs:
   build-aab:
-    name: Build & Sign Android AAB (LogicSim, com.revisitedlabs.logisim)
+    name: Build & Sign Android AAB (${{ inputs.target_app }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      - name: Resolve Target App Configuration
+        id: config
+        run: |
+          APP="${{ inputs.target_app }}"
+          case "$APP" in
+            "logisim-lite")
+              echo "repo=ntropey/logisim_revisited" >> "$GITHUB_OUTPUT"
+              echo "android_dir=packages/app/android" >> "$GITHUB_OUTPUT"
+              echo "aab_path=app_src/packages/app/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=logisim-android-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            "stem-studio")
+              echo "repo=ntropey/stem-studio" >> "$GITHUB_OUTPUT"
+              echo "android_dir=android" >> "$GITHUB_OUTPUT"
+              echo "aab_path=app_src/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=stem-studio-android-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unknown target_app: $APP" >&2
+              exit 1
+              ;;
+          esac
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
       - name: Set up pnpm
+        if: inputs.target_app == 'logisim-lite'
         uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -40,16 +72,18 @@ jobs:
 
       - name: Clone app repository
         env:
+          REPO: ${{ steps.config.outputs.repo }}
           BRANCH: ${{ inputs.branch }}
         run: |
-          git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${{ secrets.GH_PAT }}@github.com/ntropey/logisim_revisited.git" app_src
+          git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${{ secrets.GH_PAT }}@github.com/$REPO.git" app_src
 
       - name: Apply version overrides
         env:
+          ANDROID_DIR: ${{ steps.config.outputs.android_dir }}
           VERSION_CODE: ${{ inputs.version_code }}
           VERSION_NAME: ${{ inputs.version_name }}
         run: |
-          cd app_src/packages/app/android/app
+          cd "app_src/$ANDROID_DIR/app"
           if [ -n "$VERSION_CODE" ]; then
             sed -i "s/versionCode [0-9]*/versionCode ${VERSION_CODE}/" build.gradle
           fi
@@ -58,7 +92,17 @@ jobs:
           fi
           grep -n "versionCode\|versionName" build.gradle
 
-      - name: Build web assets and sync Capacitor Android
+      - name: Download On-Device Model Weights (Stem Studio)
+        if: inputs.target_app == 'stem-studio'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          mkdir -p app_src/weights
+          gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D app_src/weights -R ntropey/stem-studio
+          ls -lh app_src/weights/htdemucs_fp16weights_pruned.onnx
+
+      - name: Build web assets and sync Capacitor Android (LogicSim)
+        if: inputs.target_app == 'logisim-lite'
         run: |
           cd app_src
           pnpm install
@@ -66,17 +110,52 @@ jobs:
           cd packages/app
           npx cap sync android
 
-      - name: Restore upload keystore
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      - name: Build web assets and sync Capacitor Android (Stem Studio)
+        if: inputs.target_app == 'stem-studio'
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" ] || [ -z "${{ secrets.ANDROID_KEY_PASSWORD }}" ]; then
-            echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
-            exit 1
-          fi
-          echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.keystore"
+          cd app_src/frontend
+          npm ci || npm install
+          npm run build
+          npx cap sync android
 
-      - name: Build signed release bundle
+      - name: Run Android Engine Unit Tests (Stem Studio)
+        if: inputs.target_app == 'stem-studio'
+        run: |
+          cd app_src/android
+          chmod +x gradlew
+          ./gradlew :engine:test --no-daemon
+
+      - name: Restore upload keystore
+        id: keystore
+        env:
+          TARGET_APP: ${{ inputs.target_app }}
+          STEM_KEYSTORE_BASE64: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_BASE64 }}
+          STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
+          STEM_KEY_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ "$TARGET_APP" = "stem-studio" ] && [ -n "$STEM_KEYSTORE_BASE64" ] && [ -n "$STEM_KEYSTORE_PASSWORD" ]; then
+            echo -n "$STEM_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
+            echo "use_stem_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "Restored STEM_STUDIO_ANDROID_KEYSTORE_BASE64."
+          else
+            if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
+              exit 1
+            fi
+            if [ "$TARGET_APP" = "stem-studio" ]; then
+              echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
+            else
+              echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.keystore"
+            fi
+            echo "use_stem_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "Restored ANDROID_KEYSTORE_BASE64."
+          fi
+
+      - name: Build signed release bundle (LogicSim)
+        if: inputs.target_app == 'logisim-lite'
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/upload.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -87,15 +166,41 @@ jobs:
           chmod +x gradlew
           ./gradlew bundleRelease --no-daemon
 
-      - name: Verify signature
+      - name: Build signed release bundle (Stem Studio)
+        if: inputs.target_app == 'stem-studio'
+        env:
+          USE_STEM_KEYSTORE: ${{ steps.keystore.outputs.use_stem_keystore }}
+          STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
+          STEM_KEY_ALIAS: ${{ secrets.STEM_STUDIO_ANDROID_KEY_ALIAS }}
+          STEM_KEY_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          AAB=app_src/packages/app/android/app/build/outputs/bundle/release/app-release.aab
+          if [ "$USE_STEM_KEYSTORE" = "true" ]; then
+            export KEYSTORE_PASSWORD="$STEM_KEYSTORE_PASSWORD"
+            export KEY_ALIAS="${STEM_KEY_ALIAS:-android}"
+            export KEY_PASSWORD="${STEM_KEY_PASSWORD:-$STEM_KEYSTORE_PASSWORD}"
+          else
+            export KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            export KEY_ALIAS="android"
+            export KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+          fi
+          export KEYSTORE_FILE="app/release.keystore"
+          cd app_src/android
+          chmod +x gradlew
+          ./gradlew :app:bundleRelease --no-daemon
+
+      - name: Verify signature
+        env:
+          AAB: ${{ steps.config.outputs.aab_path }}
+        run: |
           jarsigner -verify "$AAB" | head -1
           keytool -printcert -jarfile "$AAB" | grep SHA256
 
       - name: Upload AAB
         uses: actions/upload-artifact@v4
         with:
-          name: logisim-android-aab
-          path: app_src/packages/app/android/app/build/outputs/bundle/release/app-release.aab
-          retention-days: 1
+          name: ${{ steps.config.outputs.artifact_name }}
+          path: ${{ steps.config.outputs.aab_path }}
+          retention-days: 14
+          if-no-files-found: error
