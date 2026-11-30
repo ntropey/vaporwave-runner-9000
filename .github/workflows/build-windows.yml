@@ -242,7 +242,7 @@ jobs:
               Version="1.1.1.0"
               ProcessorArchitecture="x64" />
             <Properties>
-              <DisplayName>Stem Studio</DisplayName>
+              <DisplayName>Stem Studio - Local Stem Separation</DisplayName>
               <PublisherDisplayName>Revisited Labs</PublisherDisplayName>
               <Logo>Assets\\StoreLogo.png</Logo>
             </Properties>
@@ -258,7 +258,7 @@ jobs:
                 Executable="StemStudio.exe"
                 EntryPoint="Windows.FullTrustApplication">
                 <uap:VisualElements
-                  DisplayName="Stem Studio"
+                  DisplayName="Stem Studio - Local Stem Separation"
                   Description="100% offline AI stem separation studio."
                   BackgroundColor="#0b1020"
                   Square150x150Logo="Assets\\Square150x150Logo.png"
