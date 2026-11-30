@@ -170,13 +170,28 @@ jobs:
             exit 1
           fi
 
-      - name: Upload macOS AU/VST3/Standalone DMG artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: CircuitBender1984-v${{ inputs.version }}-macos-AU-VST3
-          path: dist/CircuitBender1984_v${{ inputs.version }}_macos_AU_VST3.dmg
-          retention-days: 30
-          if-no-files-found: error
+      - name: Upload macOS DMG to Private Vault
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ntropey/circuitbender-1984
+          BRANCH: ${{ inputs.branch }}
+          TAG: circuitbender1984-macos
+          FILE: dist/CircuitBender1984_v${{ inputs.version }}_macos_AU_VST3.dmg
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          if [ ! -f "$FILE" ]; then
+            echo "ERROR: Expected DMG not found at $FILE" >&2
+            exit 1
+          fi
+          NOTES="Built from \`${REPO}\` (\`${BRANCH}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "$FILE"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "$FILE"
+          fi
+          echo "Uploaded build asset(s) to private vault release: $TAG"
 
   build-windows:
     name: Build Windows x64 VST3/Standalone (v${{ inputs.version }})
@@ -259,10 +274,26 @@ jobs:
             exit 1
           }
 
-      - name: Upload Windows x64 VST3/Standalone ZIP artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: CircuitBender1984-v${{ inputs.version }}-win64-VST3
-          path: dist/CircuitBender1984_v${{ inputs.version }}_win64_VST3.zip
-          retention-days: 30
-          if-no-files-found: error
+      - name: Upload Windows ZIP to Private Vault
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ntropey/circuitbender-1984
+          BRANCH: ${{ inputs.branch }}
+          TAG: circuitbender1984-windows
+          FILE: dist/CircuitBender1984_v${{ inputs.version }}_win64_VST3.zip
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          if [ ! -f "$FILE" ]; then
+            echo "ERROR: Expected ZIP not found at $FILE" >&2
+            exit 1
+          fi
+          NOTES="Built from \`${REPO}\` (\`${BRANCH}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "$FILE"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "$FILE"
+          fi
+          echo "Uploaded build asset(s) to private vault release: $TAG"

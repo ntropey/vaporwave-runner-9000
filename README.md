@@ -7,11 +7,13 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
 ## Workflows
 
 - **iOS (`build-ios.yml`):** GitHub Actions macOS (Apple Silicon), Node 22, pnpm 12, newest Xcode, manual Apple Distribution signing, direct TestFlight / App Store Connect upload.
-- **Android (`build-android.yml`):** GitHub Actions Ubuntu, Node 22, pnpm 12, Java 21, signed `.aab` bundle artifacts.
-- **macOS (`build-macos-academic.yml`):** Signed and notarized `.dmg` artifacts for LogicSim Academic / Pro.
-- **Windows (`build-windows.yml`):** GitHub Actions `windows-latest`, Python 3.12 + PyInstaller + Windows SDK `makeappx.exe`, verified `.msix` / `.msixbundle` (and optional portable `.zip`) artifacts.
+- **Android (`build-android.yml`):** GitHub Actions Ubuntu, Node 22, pnpm 12, Java 21, signed `.aab` uploaded privately to `ntropey/revisited-builds-private` (`<target_app>-android`).
+- **macOS (`build-macos-academic.yml`):** Signed and notarized `.dmg` uploaded privately to `ntropey/revisited-builds-private` (`logisim-<edition>-macos`).
+- **Windows (`build-windows.yml`):** GitHub Actions `windows-latest`, Python 3.12 + PyInstaller + Windows SDK `makeappx.exe`, verified `.msix` / `.msixbundle` (and optional portable `.zip`) uploaded privately to `ntropey/revisited-builds-private` (`<target_app>-windows`).
   - Supported `target_app` values: `logisim-lite`, `logisim-pro`, `logisim-academic`, `stem-studio`, `dolce-colore-lite`, `dolce-colore-pro`.
+- **CircuitBender 1984 (`build-circuitbender-plugin.yml`):** Builds macOS AU/VST3 `.dmg` and Windows x64 VST3 `.zip`, uploaded privately to `ntropey/revisited-builds-private` (`circuitbender1984-macos`, `circuitbender1984-windows`).
+- **Vault Check & Artifact Purge (`purge-artifacts.yml`):** Verifies `GH_PAT` write access to `ntropey/revisited-builds-private` and purges stray public Actions artifacts (nightly schedule or manual `dry_run` / `delete_all` dispatch).
 
 ## Usage
 
-Trigger builds on-demand via GitHub Actions `workflow_dispatch` selecting the target project and branch.
+Trigger builds on-demand via GitHub Actions `workflow_dispatch` selecting the target project and branch. Download compiled binaries from private releases in `ntropey/revisited-builds-private` (zero public Actions artifacts).

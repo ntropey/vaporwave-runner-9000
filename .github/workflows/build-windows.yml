@@ -532,10 +532,26 @@ jobs:
           print("ALL MSIX / MSIXBUNDLE MANIFEST CHECKS PASSED.")
           PY
 
-      - name: Upload Windows MSIX Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ inputs.target_app }}-windows-msix${{ inputs.version != '' && format('-v{0}', inputs.version) || '' }}
-          path: output_artifacts/*
-          retention-days: 14
-          if-no-files-found: error
+      - name: Upload Windows MSIX to Private Vault
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ${{ steps.config.outputs.repo }}
+          BRANCH: ${{ inputs.branch }}
+          TAG: ${{ inputs.target_app }}-windows
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          shopt -s nullglob
+          FILES=(output_artifacts/*)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No files in output_artifacts/" >&2
+            exit 1
+          fi
+          NOTES="Built from \`${REPO}\` (\`${BRANCH}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "${FILES[@]}"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "${FILES[@]}"
+          fi
+          echo "Uploaded build asset(s) to private vault release: $TAG"

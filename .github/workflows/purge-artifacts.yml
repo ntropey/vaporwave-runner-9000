@@ -1,0 +1,102 @@
+name: Vaporwave Runner 9000 - Vault Check & Artifact Purge
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'List artifacts without deleting'
+        required: true
+        type: boolean
+        default: true
+      delete_all:
+        description: 'Delete all public Actions artifacts regardless of age'
+        required: true
+        type: boolean
+        default: false
+      max_age_hours:
+        description: 'Delete artifacts older than N hours when delete_all is false'
+        required: true
+        type: number
+        default: 24
+  schedule:
+    - cron: '0 6 * * *'
+
+permissions:
+  actions: write
+
+jobs:
+  vault-and-purge:
+    name: Verify Private Vault & Purge Public Artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify private vault access
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          INFO="$(gh api "repos/${VAULT}" --jq '{private, push: .permissions.push}')"
+          echo "Vault permissions: $INFO"
+          IS_PRIVATE="$(echo "$INFO" | jq -r '.private')"
+          CAN_PUSH="$(echo "$INFO" | jq -r '.push')"
+          if [ "$IS_PRIVATE" != "true" ]; then
+            echo "ERROR: Vault repo $VAULT is NOT private (private=$IS_PRIVATE)!" >&2
+            exit 1
+          fi
+          if [ "$CAN_PUSH" != "true" ]; then
+            echo "ERROR: secrets.GH_PAT lacks push permission on $VAULT (push=$CAN_PUSH). Add $VAULT to GH_PAT scope." >&2
+            exit 1
+          fi
+
+      - name: Purge public Actions artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DELETE_ALL: ${{ inputs.delete_all }}
+          INPUT_MAX_AGE_HOURS: ${{ inputs.max_age_hours }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timezone
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          event_name = os.environ["EVENT_NAME"]
+          if event_name == "schedule":
+              dry_run = False
+              delete_all = False
+              max_age_hours = 24.0
+          else:
+              dry_run = os.environ.get("INPUT_DRY_RUN", "true").lower() == "true"
+              delete_all = os.environ.get("INPUT_DELETE_ALL", "false").lower() == "true"
+              max_age_hours = float(os.environ.get("INPUT_MAX_AGE_HOURS") or 24)
+
+          raw = subprocess.check_output(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/artifacts?per_page=100"],
+              text=True,
+          )
+          pages = json.loads(raw)
+          artifacts = [a for page in pages for a in page.get("artifacts", []) if not a.get("expired")]
+
+          now = datetime.now(timezone.utc)
+          print(f"Found {len(artifacts)} active public artifact(s) in {repo} (dry_run={dry_run}, delete_all={delete_all}, max_age_hours={max_age_hours}).")
+
+          matched = []
+          for art in artifacts:
+              created = datetime.fromisoformat(art["created_at"].replace("Z", "+00:00"))
+              age_hours = (now - created).total_seconds() / 3600.0
+              if delete_all or age_hours >= max_age_hours:
+                  matched.append((art["id"], art["name"], age_hours, art["size_in_bytes"]))
+
+          print(f"Matched {len(matched)} artifact(s) for cleanup:")
+          for aid, name, age_h, size in matched:
+              mb = size / (1024 * 1024)
+              if dry_run:
+                  print(f"  [DRY RUN] would delete id={aid} name={name} size={mb:.1f}MB age={age_h:.1f}h")
+              else:
+                  subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/artifacts/{aid}"], check=True)
+                  print(f"  [DELETED] id={aid} name={name} size={mb:.1f}MB age={age_h:.1f}h")
+          PY

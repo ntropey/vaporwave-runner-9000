@@ -197,10 +197,24 @@ jobs:
           jarsigner -verify "$AAB" | head -1
           keytool -printcert -jarfile "$AAB" | grep SHA256
 
-      - name: Upload AAB
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.config.outputs.artifact_name }}
-          path: ${{ steps.config.outputs.aab_path }}
-          retention-days: 14
-          if-no-files-found: error
+      - name: Upload AAB to Private Vault
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ${{ steps.config.outputs.repo }}
+          BRANCH: ${{ inputs.branch }}
+          AAB_PATH: ${{ steps.config.outputs.aab_path }}
+          ASSET_NAME: ${{ steps.config.outputs.artifact_name }}.aab
+          TAG: ${{ inputs.target_app }}-android
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          STAGE="${RUNNER_TEMP}/${ASSET_NAME}"
+          cp "$AAB_PATH" "$STAGE"
+          NOTES="Built from \`${REPO}\` (\`${BRANCH}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "$STAGE"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "$STAGE"
+          fi
+          echo "Uploaded build asset(s) to private vault release: $TAG"
