@@ -11,6 +11,7 @@ on:
         options:
           - 'logisim-lite'
           - 'stem-studio'
+          - 'dolce-colore'
       branch:
         description: 'Git branch of target repository'
         required: true
@@ -46,6 +47,12 @@ jobs:
               echo "android_dir=android" >> "$GITHUB_OUTPUT"
               echo "aab_path=app_src/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
               echo "artifact_name=stem-studio-android-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            "dolce-colore")
+              echo "repo=ntropey/dolce-colore" >> "$GITHUB_OUTPUT"
+              echo "android_dir=android" >> "$GITHUB_OUTPUT"
+              echo "aab_path=app_src/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=dolce-colore-android-aab" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Unknown target_app: $APP" >&2
@@ -101,6 +108,13 @@ jobs:
           gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D app_src/weights -R ntropey/stem-studio
           ls -lh app_src/weights/htdemucs_fp16weights_pruned.onnx
 
+      - name: Download On-Device Model Weights (Dolce Colore)
+        if: inputs.target_app == 'dolce-colore'
+        run: |
+          mkdir -p app_src/weights
+          curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o app_src/weights/ddcolor-tiny-mobile.onnx
+          ls -lh app_src/weights/ddcolor-tiny-mobile.onnx
+
       - name: Build web assets and sync Capacitor Android (LogicSim)
         if: inputs.target_app == 'logisim-lite'
         run: |
@@ -110,16 +124,16 @@ jobs:
           cd packages/app
           npx cap sync android
 
-      - name: Build web assets and sync Capacitor Android (Stem Studio)
-        if: inputs.target_app == 'stem-studio'
+      - name: Build web assets and sync Capacitor Android (Stem Studio / Dolce Colore)
+        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
         run: |
           cd app_src/frontend
           npm ci || npm install
           npm run build
           npx cap sync android
 
-      - name: Run Android Engine Unit Tests (Stem Studio)
-        if: inputs.target_app == 'stem-studio'
+      - name: Run Android Engine Unit Tests (Stem Studio / Dolce Colore)
+        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
         run: |
           cd app_src/android
           chmod +x gradlew
@@ -145,7 +159,7 @@ jobs:
               echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
               exit 1
             fi
-            if [ "$TARGET_APP" = "stem-studio" ]; then
+            if [ "$TARGET_APP" = "stem-studio" ] || [ "$TARGET_APP" = "dolce-colore" ]; then
               echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
             else
               echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.keystore"
@@ -166,8 +180,8 @@ jobs:
           chmod +x gradlew
           ./gradlew bundleRelease --no-daemon
 
-      - name: Build signed release bundle (Stem Studio)
-        if: inputs.target_app == 'stem-studio'
+      - name: Build signed release bundle (Stem Studio / Dolce Colore)
+        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
         env:
           USE_STEM_KEYSTORE: ${{ steps.keystore.outputs.use_stem_keystore }}
           STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}

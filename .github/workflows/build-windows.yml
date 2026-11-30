@@ -13,6 +13,7 @@ on:
           - 'logisim-pro'
           - 'logisim-academic'
           - 'stem-studio'
+          - 'dolce-colore'
           - 'dolce-colore-lite'
           - 'dolce-colore-pro'
       branch:
@@ -140,10 +141,10 @@ jobs:
               EDITION="default"
               OUT_DIR="dist-installer"
               ;;
-            "dolce-colore-lite")
+            "dolce-colore"|"dolce-colore-lite")
               REPO="ntropey/dolce-colore"
               BUILD_TYPE="dolce-colore"
-              EDITION="lite"
+              EDITION="standard"
               OUT_DIR="dist-installer"
               ;;
             "dolce-colore-pro")
@@ -340,7 +341,7 @@ jobs:
 
             "dolce-colore")
               python -m pip install --upgrade pip
-              pip install onnxruntime-directml opencv-python-headless pywebview fastapi uvicorn pillow pyinstaller pythonnet python-multipart websockets
+              pip install onnxruntime-directml opencv-python-headless pywebview fastapi uvicorn pillow pyinstaller pythonnet python-multipart websockets winrt-runtime winrt-Windows.Foundation winrt-Windows.Foundation.Collections winrt-Windows.Services.Store
               (cd frontend && (npm ci || npm install))
 
               if [ -n "$VERSION" ]; then
