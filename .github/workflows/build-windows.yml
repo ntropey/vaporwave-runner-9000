@@ -1,0 +1,541 @@
+name: Vaporwave Runner 9000 - Universal Windows MSIX Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_app:
+        description: 'Fleet App to Build'
+        required: true
+        type: choice
+        default: 'logisim-lite'
+        options:
+          - 'logisim-lite'
+          - 'logisim-pro'
+          - 'logisim-academic'
+          - 'stem-studio'
+          - 'dolce-colore-lite'
+          - 'dolce-colore-pro'
+      branch:
+        description: 'Git branch'
+        required: true
+        default: 'main'
+      version:
+        description: 'Override 3-part version e.g. 1.1.2 (optional; becomes N.N.N.0 in AppxManifest)'
+        required: false
+        default: ''
+      portable_zip:
+        description: 'Also produce a standalone portable .zip alongside MSIX/MSIXBUNDLE'
+        required: false
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      target_app:
+        description: 'Fleet App to Build'
+        required: true
+        type: string
+      branch:
+        description: 'Git branch'
+        required: false
+        type: string
+        default: 'main'
+      version:
+        description: 'Override 3-part version e.g. 1.1.2 (optional; becomes N.N.N.0 in AppxManifest)'
+        required: false
+        type: string
+        default: ''
+      portable_zip:
+        description: 'Also produce a standalone portable .zip alongside MSIX/MSIXBUNDLE'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  build-windows-msix:
+    name: Build Windows MSIX (${{ inputs.target_app }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Locate Windows SDK makeappx.exe
+        id: sdk
+        run: |
+          python - <<'PY'
+          import glob, os, shutil, sys
+
+          candidates = []
+          which = shutil.which("makeappx")
+          if which:
+              candidates.append(which)
+
+          roots = []
+          if os.environ.get("WindowsSdkDir"):
+              roots.append(os.environ["WindowsSdkDir"])
+          roots.extend([
+              r"C:\Program Files (x86)\Windows Kits\10\bin",
+              r"C:\Program Files\Windows Kits\10\bin",
+          ])
+          for root in roots:
+              if root and os.path.isdir(root):
+                  candidates.extend(
+                      glob.glob(os.path.join(root, "**", "x64", "makeappx.exe"), recursive=True)
+                  )
+
+          candidates = sorted(set(candidates), reverse=True)
+          if not candidates:
+              print("ERROR: makeappx.exe not found in Windows SDK.", file=sys.stderr)
+              sys.exit(1)
+
+          makeappx = candidates[0]
+          print(f"Found makeappx.exe: {makeappx}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"makeappx={makeappx}\n")
+          PY
+
+      - name: Resolve Target App Configuration
+        id: config
+        run: |
+          APP="${{ inputs.target_app }}"
+          echo "Target App: $APP"
+
+          case "$APP" in
+            "logisim-lite")
+              REPO="ntropey/logisim_revisited"
+              BUILD_TYPE="logisim"
+              EDITION="lite"
+              OUT_DIR="packages/app/dist-installer"
+              ;;
+            "logisim-pro")
+              REPO="ntropey/logisim_revisited"
+              BUILD_TYPE="logisim"
+              EDITION="pro"
+              OUT_DIR="packages/app/dist-installer"
+              ;;
+            "logisim-academic")
+              REPO="ntropey/logisim_revisited"
+              BUILD_TYPE="logisim"
+              EDITION="academic"
+              OUT_DIR="packages/app/dist-installer"
+              ;;
+            "stem-studio")
+              REPO="ntropey/stem-studio"
+              BUILD_TYPE="stem-studio"
+              EDITION="default"
+              OUT_DIR="dist-installer"
+              ;;
+            "dolce-colore-lite")
+              REPO="ntropey/dolce-colore"
+              BUILD_TYPE="dolce-colore"
+              EDITION="lite"
+              OUT_DIR="dist-installer"
+              ;;
+            "dolce-colore-pro")
+              REPO="ntropey/dolce-colore"
+              BUILD_TYPE="dolce-colore"
+              EDITION="pro"
+              OUT_DIR="dist-installer"
+              ;;
+            *)
+              echo "Unknown target_app: $APP" >&2
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "repo=$REPO"
+            echo "build_type=$BUILD_TYPE"
+            echo "edition=$EDITION"
+            echo "out_dir=$OUT_DIR"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Clone Target Repository
+        env:
+          REPO: ${{ steps.config.outputs.repo }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          echo "Cloning $REPO (branch: $BRANCH)..."
+          git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${{ secrets.GH_PAT }}@github.com/$REPO.git" app_src
+
+      - name: Build Desktop App & Package MSIX / MSIXBUNDLE
+        env:
+          BUILD_TYPE: ${{ steps.config.outputs.build_type }}
+          EDITION: ${{ steps.config.outputs.edition }}
+          VERSION: ${{ inputs.version }}
+          PORTABLE_ZIP: ${{ inputs.portable_zip }}
+          MAKEAPPX: ${{ steps.sdk.outputs.makeappx }}
+          DOLCE_MSIX_PUBLISHER_DISPLAY_NAME: "Revisited Labs"
+        run: |
+          set -euo pipefail
+          cd app_src
+
+          case "$BUILD_TYPE" in
+            "logisim")
+              python -m pip install --upgrade pip
+              pip install pyinstaller pywebview pillow
+              pnpm install
+
+              python - <<'PY'
+          from pathlib import Path
+          p = Path("packages/app/windows/build_msix.py")
+          text = p.read_text(encoding="utf-8")
+          updated = text.replace('PUBLISHER_DISPLAY_NAME = "Ntropey"', 'PUBLISHER_DISPLAY_NAME = "Revisited Labs"')
+          if updated != text:
+              p.write_text(updated, encoding="utf-8")
+              print("Patched PUBLISHER_DISPLAY_NAME to Revisited Labs")
+          PY
+
+              args=(packages/app/windows/build_msix.py --edition "$EDITION" --makeappx "$MAKEAPPX")
+              if [ -n "$VERSION" ]; then
+                args+=(--version "$VERSION")
+              fi
+              python "${args[@]}"
+
+              if [ "$PORTABLE_ZIP" = "true" ]; then
+                p_args=(packages/app/windows/build_msix.py --edition "$EDITION" --skip-frontend --portable)
+                if [ -n "$VERSION" ]; then
+                  p_args+=(--version "$VERSION")
+                fi
+                python "${p_args[@]}"
+              fi
+              ;;
+
+            "stem-studio")
+              python -m pip install --upgrade pip
+              pip install -e ".[directml,desktop]" pyinstaller pillow websockets
+              (cd frontend && (npm ci || npm install))
+
+              if [ ! -f msix_build/AppxManifest.xml ]; then
+                python - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+
+          msix_dir = Path("msix_build")
+          assets_dir = msix_dir / "Assets"
+          assets_dir.mkdir(parents=True, exist_ok=True)
+
+          manifest = '''<?xml version="1.0" encoding="utf-8"?>
+          <Package
+            xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+            xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+            xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+            IgnorableNamespaces="uap rescap">
+            <Identity
+              Name="31647Ntropey.StemStudio-LocalStemSeparation"
+              Publisher="CN=C9908FB9-1C87-403F-9B69-13436E7C1AAF"
+              Version="1.1.1.0"
+              ProcessorArchitecture="x64" />
+            <Properties>
+              <DisplayName>Stem Studio</DisplayName>
+              <PublisherDisplayName>Revisited Labs</PublisherDisplayName>
+              <Logo>Assets\\StoreLogo.png</Logo>
+            </Properties>
+            <Dependencies>
+              <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.22621.0" />
+            </Dependencies>
+            <Resources>
+              <Resource Language="en-us" />
+            </Resources>
+            <Applications>
+              <Application
+                Id="StemStudio"
+                Executable="StemStudio.exe"
+                EntryPoint="Windows.FullTrustApplication">
+                <uap:VisualElements
+                  DisplayName="Stem Studio"
+                  Description="100% offline AI stem separation studio."
+                  BackgroundColor="#0b1020"
+                  Square150x150Logo="Assets\\Square150x150Logo.png"
+                  Square44x44Logo="Assets\\Square44x44Logo.png">
+                  <uap:DefaultTile
+                    Wide310x150Logo="Assets\\Wide310x150Logo.png"
+                    Square310x310Logo="Assets\\Square310x310Logo.png" />
+                  <uap:SplashScreen Image="Assets\\SplashScreen.png" BackgroundColor="#0b1020" />
+                </uap:VisualElements>
+              </Application>
+            </Applications>
+            <Capabilities>
+              <rescap:Capability Name="runFullTrust" />
+            </Capabilities>
+          </Package>
+          '''
+          (msix_dir / "AppxManifest.xml").write_text(manifest, encoding="utf-8")
+
+          src = next(
+              (p for p in (
+                  Path("frontend/public/icon-512.png"),
+                  Path("marketing_assets/05_product_icon_512.png"),
+                  Path("icon.ico"),
+              ) if p.is_file()),
+              None,
+          )
+          if src is None:
+              raise SystemExit("No icon source found to generate MSIX Assets")
+
+          img = Image.open(src).convert("RGBA")
+          for filename, size in (
+              ("StoreLogo.png", (50, 50)),
+              ("Square44x44Logo.png", (44, 44)),
+              ("Square150x150Logo.png", (150, 150)),
+              ("Square310x310Logo.png", (310, 310)),
+          ):
+              img.resize(size, Image.Resampling.LANCZOS).save(assets_dir / filename)
+
+          bg = (11, 16, 32, 255)  # #0b1020
+          for filename, canvas_size, icon_size in (
+              ("Wide310x150Logo.png", (310, 150), (110, 110)),
+              ("SplashScreen.png", (620, 300), (200, 200)),
+          ):
+              canvas = Image.new("RGBA", canvas_size, bg)
+              resized = img.resize(icon_size, Image.Resampling.LANCZOS)
+              pos = ((canvas_size[0] - icon_size[0]) // 2, (canvas_size[1] - icon_size[1]) // 2)
+              canvas.paste(resized, pos, resized)
+              canvas.save(assets_dir / filename)
+          print(f"Synthesized msix_build/AppxManifest.xml and Assets from {src}")
+          PY
+              fi
+
+              python build_desktop.py
+
+              args=(installer/build_msix.py --makeappx "$MAKEAPPX")
+              if [ -n "$VERSION" ]; then
+                args+=(--version "$VERSION")
+              fi
+              python "${args[@]}"
+
+              if [ "$PORTABLE_ZIP" = "true" ]; then
+                python - <<'PY'
+          import os, zipfile
+          from pathlib import Path
+
+          ver = os.environ.get("VERSION") or "1.1.1"
+          src_dir = Path("dist/StemStudio")
+          out_dir = Path("dist-installer")
+          out_dir.mkdir(exist_ok=True)
+          out_zip = out_dir / f"StemStudio_v{ver}_win64_portable.zip"
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for path in src_dir.rglob("*"):
+                  if path.is_file():
+                      zf.write(path, Path("StemStudio") / path.relative_to(src_dir))
+          print(f"Created portable zip: {out_zip}")
+          PY
+              fi
+              ;;
+
+            "dolce-colore")
+              python -m pip install --upgrade pip
+              pip install onnxruntime-directml opencv-python-headless pywebview fastapi uvicorn pillow pyinstaller pythonnet python-multipart websockets
+              (cd frontend && (npm ci || npm install))
+
+              if [ -n "$VERSION" ]; then
+                python - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          ver = os.environ["VERSION"]
+          p = Path("app_version.py")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(r'(__version__\s*=\s*["\'])[^"\']+(["\'])', rf'\g<1>{ver}\g<2>', text, count=1)
+          if count != 1:
+              raise SystemExit("Failed to update __version__ in app_version.py")
+          p.write_text(updated, encoding="utf-8")
+          print(f"Updated app_version.py to {ver}")
+          PY
+              fi
+
+              mkdir -p models
+              if [ ! -f models/ddcolor-tiny-fp16.onnx ]; then
+                curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o models/ddcolor-tiny-fp16.onnx
+              fi
+
+              mkdir -p tools
+              if [ ! -f tools/ffmpeg.exe ]; then
+                curl -fSL "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -o "$RUNNER_TEMP/ffmpeg.zip"
+                python - <<'PY'
+          import os, shutil, zipfile
+          from pathlib import Path
+
+          zf_path = Path(os.environ["RUNNER_TEMP"]) / "ffmpeg.zip"
+          with zipfile.ZipFile(zf_path, "r") as zf:
+              match = next((n for n in zf.namelist() if n.lower().endswith("/ffmpeg.exe") or n.lower() == "ffmpeg.exe"), None)
+              if not match:
+                  raise SystemExit("ffmpeg.exe not found inside archive")
+              with zf.open(match) as src, open("tools/ffmpeg.exe", "wb") as dst:
+                  shutil.copyfileobj(src, dst)
+          print("Extracted tools/ffmpeg.exe")
+          PY
+              fi
+
+              export DOLCE_EDITION="$EDITION"
+              python build_desktop.py --edition "$EDITION"
+              python installer/build_msix.py --edition "$EDITION" --makeappx "$MAKEAPPX"
+
+              python - <<'PY'
+          import os, shutil, subprocess, zipfile
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          from app_version import __version__
+          from edition import build_identity
+
+          identity = build_identity(os.environ["EDITION"])
+          out_dir = Path("dist-installer")
+          msix_files = sorted(out_dir.glob("*.msix"))
+          if not msix_files:
+              raise SystemExit("No .msix produced by installer/build_msix.py")
+          msix = msix_files[0]
+
+          with zipfile.ZipFile(msix, "r") as zf:
+              manifest_xml = zf.read("AppxManifest.xml")
+          root = ET.fromstring(manifest_xml)
+          ns = {"m": "http://schemas.microsoft.com/appx/manifest/foundation/windows10"}
+          ident_el = root.find("m:Identity", ns)
+          if ident_el is None:
+              raise SystemExit("Missing Identity in AppxManifest.xml")
+          bv = ident_el.attrib["Version"]
+
+          bundle_stage = Path("build/msix-bundle")
+          if bundle_stage.exists():
+              shutil.rmtree(bundle_stage)
+          bundle_stage.mkdir(parents=True)
+          shutil.copy2(msix, bundle_stage / msix.name)
+
+          bundle_path = out_dir / f"DolceColore_{identity['artifact_label']}_v{__version__}.msixbundle"
+          if bundle_path.exists():
+              bundle_path.unlink()
+
+          makeappx = os.environ["MAKEAPPX"]
+          subprocess.run(
+              [makeappx, "bundle", "/d", str(bundle_stage), "/p", str(bundle_path), "/bv", bv, "/o"],
+              check=True,
+          )
+          print(f"Created bundle: {bundle_path}")
+
+          if os.environ.get("PORTABLE_ZIP") == "true":
+              src_dir = Path("dist") / identity["windows_dist_dir"]
+              out_zip = out_dir / f"DolceColore_{identity['artifact_label']}_v{__version__}_win64_portable.zip"
+              with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for path in src_dir.rglob("*"):
+                      if path.is_file():
+                          zf.write(path, Path(identity["windows_dist_dir"]) / path.relative_to(src_dir))
+              print(f"Created portable zip: {out_zip}")
+          PY
+              ;;
+          esac
+
+      - name: Stage & Verify MSIX / MSIXBUNDLE Manifests
+        env:
+          OUT_DIR: ${{ steps.config.outputs.out_dir }}
+          PORTABLE_ZIP: ${{ inputs.portable_zip }}
+        run: |
+          set -euo pipefail
+          mkdir -p output_artifacts
+          shopt -s nullglob
+          for f in "app_src/$OUT_DIR"/*.msix "app_src/$OUT_DIR"/*.msixbundle; do
+            cp -v "$f" output_artifacts/
+          done
+          if [ "$PORTABLE_ZIP" = "true" ]; then
+            for f in "app_src/$OUT_DIR"/*_portable.zip; do
+              cp -v "$f" output_artifacts/
+            done
+          fi
+
+          python - <<'PY'
+          import io, re, zipfile
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          out = Path("output_artifacts")
+          msix_files = sorted(out.glob("*.msix"))
+          bundle_files = sorted(out.glob("*.msixbundle"))
+
+          if not msix_files:
+              raise SystemExit("ERROR: No .msix artifact staged in output_artifacts/")
+          if not bundle_files:
+              raise SystemExit("ERROR: No .msixbundle artifact staged in output_artifacts/")
+
+          EXPECTED_PUBLISHER = "CN=C9908FB9-1C87-403F-9B69-13436E7C1AAF"
+          EXPECTED_PUB_DISPLAY = "Revisited Labs"
+          MIN_BYTES = 5 * 1024 * 1024
+
+          NS = {"m": "http://schemas.microsoft.com/appx/manifest/foundation/windows10"}
+
+          def verify_manifest(label: str, xml_bytes: bytes) -> None:
+              root = ET.fromstring(xml_bytes)
+              ident = root.find("m:Identity", NS)
+              props = root.find("m:Properties", NS)
+              app = root.find("m:Applications/m:Application", NS)
+              if ident is None or props is None or app is None:
+                  raise SystemExit(f"ERROR: Incomplete AppxManifest.xml in {label}")
+
+              name = ident.attrib.get("Name", "")
+              publisher = ident.attrib.get("Publisher", "")
+              version = ident.attrib.get("Version", "")
+              arch = ident.attrib.get("ProcessorArchitecture", "")
+              display_name = props.findtext("m:DisplayName", default="", namespaces=NS)
+              pub_display = props.findtext("m:PublisherDisplayName", default="", namespaces=NS)
+              executable = app.attrib.get("Executable", "")
+
+              print(
+                  f"[VERIFY] {label}\n"
+                  f"  Identity/@Name                 = {name}\n"
+                  f"  Identity/@Publisher            = {publisher}\n"
+                  f"  Identity/@Version              = {version}\n"
+                  f"  Identity/@ProcessorArchitecture= {arch}\n"
+                  f"  Properties/DisplayName         = {display_name}\n"
+                  f"  Properties/PublisherDisplayName= {pub_display}\n"
+                  f"  Application/@Executable        = {executable}"
+              )
+
+              if publisher != EXPECTED_PUBLISHER:
+                  raise SystemExit(f"ERROR: Publisher mismatch in {label}: {publisher!r} != {EXPECTED_PUBLISHER!r}")
+              if pub_display != EXPECTED_PUB_DISPLAY:
+                  raise SystemExit(f"ERROR: PublisherDisplayName mismatch in {label}: {pub_display!r} != {EXPECTED_PUB_DISPLAY!r}")
+              if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version):
+                  raise SystemExit(f"ERROR: Version must be 4-part N.N.N.N in {label}: {version!r}")
+
+          for path in msix_files + bundle_files:
+              size = path.stat().st_size
+              print(f"[ARTIFACT] {path} ({size / (1024 * 1024):.2f} MB)")
+              if size <= MIN_BYTES:
+                  raise SystemExit(f"ERROR: {path} too small ({size} bytes <= {MIN_BYTES})")
+
+          for msix in msix_files:
+              with zipfile.ZipFile(msix, "r") as zf:
+                  verify_manifest(msix.name, zf.read("AppxManifest.xml"))
+
+          for bundle in bundle_files:
+              with zipfile.ZipFile(bundle, "r") as bz:
+                  nested_msix = [n for n in bz.namelist() if n.lower().endswith(".msix")]
+                  if not nested_msix:
+                      raise SystemExit(f"ERROR: No nested .msix inside {bundle.name}")
+                  for inner_name in nested_msix:
+                      with zipfile.ZipFile(io.BytesIO(bz.read(inner_name)), "r") as iz:
+                          verify_manifest(f"{bundle.name}!{inner_name}", iz.read("AppxManifest.xml"))
+
+          print("ALL MSIX / MSIXBUNDLE MANIFEST CHECKS PASSED.")
+          PY
+
+      - name: Upload Windows MSIX Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.target_app }}-windows-msix${{ inputs.version != '' && format('-v{0}', inputs.version) || '' }}
+          path: output_artifacts/*
+          retention-days: 14
+          if-no-files-found: error
