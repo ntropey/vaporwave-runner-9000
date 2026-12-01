@@ -11,6 +11,7 @@ Follows ASC API v1/v2 constraints:
 from __future__ import annotations
 
 import argparse
+import base64
 import os
 import re
 import sys
@@ -384,6 +385,19 @@ def get_submission_items(session: requests.Session, sub_id: str) -> tuple[dict[s
     return sub, items
 
 
+def decode_item_id(item_id: str) -> tuple[str, str, str] | None:
+    """Decode ASC URL-safe base64 reviewSubmissionItem id into (sub_uuid, type_code, target_ref)."""
+    try:
+        padded = item_id + "=" * (-len(item_id) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        parts = decoded.split("|", 2)
+        if len(parts) == 3:
+            return parts[0], parts[1], parts[2]
+    except Exception:
+        return None
+    return None
+
+
 def item_targets(item: dict[str, Any]) -> dict[str, tuple[str, str]]:
     """Return mapping of relationship key -> (resource_type, resource_id) for non-submission rels."""
     out: dict[str, tuple[str, str]] = {}
@@ -394,6 +408,20 @@ def item_targets(item: dict[str, Any]) -> dict[str, tuple[str, str]]:
         if isinstance(data, dict) and data.get("id"):
             out[rel_name] = (data.get("type", "?"), data["id"])
     return out
+
+
+def item_type_code(item: dict[str, Any]) -> str | None:
+    decoded = decode_item_id(item.get("id", ""))
+    return decoded[1] if decoded else None
+
+
+def format_item_summary(item: dict[str, Any]) -> str:
+    decoded = decode_item_id(item.get("id", ""))
+    decoded_str = "|".join(decoded) if decoded else "undecoded"
+    return (
+        f"item {item['id']} | state={item.get('attributes', {}).get('state')} "
+        f"| decoded={decoded_str} | targets={item_targets(item)}"
+    )
 
 
 def inspect_review_submissions(
@@ -416,9 +444,7 @@ def inspect_review_submissions(
                 if not items:
                     print("[asc]   (no items)")
                 for item in items:
-                    ia = item.get("attributes", {})
-                    targets = item_targets(item)
-                    print(f"[asc]   item {item['id']} | state={ia.get('state')} | targets={targets}")
+                    print(f"[asc]   {format_item_summary(item)}")
             except AscError as exc:
                 print(f"[asc]   items read failed: {exc}")
 
@@ -478,18 +504,31 @@ def cancel_active_submissions(session: requests.Session, app_id: str) -> None:
         if va.get("appStoreState") in {"WAITING_FOR_REVIEW", "IN_REVIEW"}:
             vid = v["id"]
             label = va.get("versionString", vid)
-            legacy = req(session, "GET", f"/v1/appStoreVersions/{vid}/appStoreVersionSubmission").get("data")
-            if legacy:
-                print(f"[asc] deleting legacy submission {legacy['id']} on v{label}")
-                req(session, "DELETE", f"/v1/appStoreVersionSubmissions/{legacy['id']}")
-            for _ in range(12):
+            v_state = va.get("appStoreState")
+            for _ in range(6):
                 v_state = req(session, "GET", f"/v1/appStoreVersions/{vid}")["data"]["attributes"].get("appStoreState")
                 print(f"[asc]   v{label} state -> {v_state}")
                 if v_state not in {"WAITING_FOR_REVIEW", "IN_REVIEW"}:
                     break
-                time.sleep(5)
-            else:
-                raise AscError(f"Version {label} remained in review after legacy submission removal")
+                time.sleep(3)
+            if v_state in {"WAITING_FOR_REVIEW", "IN_REVIEW"}:
+                try:
+                    legacy = req(
+                        session, "GET", f"/v1/appStoreVersions/{vid}/appStoreVersionSubmission"
+                    ).get("data")
+                    if legacy:
+                        print(f"[asc] deleting legacy submission {legacy['id']} on v{label}")
+                        req(session, "DELETE", f"/v1/appStoreVersionSubmissions/{legacy['id']}")
+                except AscError as exc:
+                    print(f"[asc] note: legacy submission removal skipped/failed: {exc}")
+                for _ in range(10):
+                    v_state = req(session, "GET", f"/v1/appStoreVersions/{vid}")["data"]["attributes"].get("appStoreState")
+                    print(f"[asc]   v{label} state -> {v_state}")
+                    if v_state not in {"WAITING_FOR_REVIEW", "IN_REVIEW"}:
+                        break
+                    time.sleep(5)
+                else:
+                    raise AscError(f"Version {label} remained in review after legacy submission removal")
 
 
 def ensure_target_version_and_build(
@@ -696,9 +735,10 @@ def consolidate_draft_submissions(
             if it.get("attributes", {}).get("state") in {"REMOVED", "REJECTED"}:
                 continue
             t = item_targets(it)
-            if t.get("appStoreVersion", (None, None))[1] == version_id:
-                pts += 2
-            if iap_id and t.get("inAppPurchaseV2", (None, None))[1] == iap_id:
+            code = item_type_code(it)
+            if code == "17" or (iap_id and t.get("inAppPurchaseV2", (None, None))[1] == iap_id):
+                pts += 3
+            if t.get("appStoreVersion", (None, None))[1] == version_id or code == "6":
                 pts += 2
         return (pts, len(items))
 
@@ -716,11 +756,9 @@ def consolidate_draft_submissions(
         i_state = it.get("attributes", {}).get("state")
         if i_state == "REMOVED":
             continue
-        t = item_targets(it)
-        ver_target = t.get("appStoreVersion")
-        if i_state == "REJECTED" or (ver_target and ver_target[1] != version_id):
+        if i_state == "REJECTED":
             req(session, "DELETE", f"/v1/reviewSubmissionItems/{it['id']}")
-            print(f"[asc] cleared stale/rejected item {it['id']} from primary draft")
+            print(f"[asc] cleared rejected item {it['id']} from primary draft")
 
     return primary
 
@@ -786,7 +824,7 @@ def attach_submission_item(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle-id", default="com.revisitedlabs.stemstudio")
-    parser.add_argument("--version-name", default="2.0.2")
+    parser.add_argument("--version-name", default="2.0.4")
     parser.add_argument("--build-number", default="13")
     parser.add_argument("--iap-product-id", default="com.revisitedlabs.stemstudio.pro")
     parser.add_argument("--release-notes", default="")
@@ -823,7 +861,10 @@ def main() -> int:
 
     has_version = any(
         it.get("attributes", {}).get("state") != "REMOVED"
-        and item_targets(it).get("appStoreVersion", (None, None))[1] == version_id
+        and (
+            item_targets(it).get("appStoreVersion", (None, None))[1] == version_id
+            or item_type_code(it) == "6"
+        )
         for it in current_items
     )
     if not has_version:
@@ -850,15 +891,40 @@ def main() -> int:
         else:
             has_iap = any(
                 it.get("attributes", {}).get("state") != "REMOVED"
-                and item_targets(it).get("inAppPurchaseV2", (None, None))[1] == fresh_iap["id"]
+                and (
+                    item_targets(it).get("inAppPurchaseV2", (None, None))[1] == fresh_iap["id"]
+                    or item_type_code(it) == "17"
+                )
                 for it in current_items
             )
             if not has_iap:
-                attach_submission_item(
-                    session, primary_id, "inAppPurchaseV2", fresh_iap["type"], fresh_iap["id"]
-                )
+                try:
+                    attach_submission_item(
+                        session, primary_id, "inAppPurchaseV2", fresh_iap["type"], fresh_iap["id"]
+                    )
+                except AscError as iap_err:
+                    if any(code in str(iap_err) for code in ("HTTP 400", "HTTP 409", "HTTP 422")):
+                        print(f"[asc] reviewSubmissionItems rejected IAP ({iap_err}); trying POST /v1/inAppPurchaseSubmissions")
+                        req(
+                            session,
+                            "POST",
+                            "/v1/inAppPurchaseSubmissions",
+                            json={
+                                "data": {
+                                    "type": "inAppPurchaseSubmissions",
+                                    "relationships": {
+                                        "inAppPurchaseV2": {
+                                            "data": {"type": "inAppPurchases", "id": fresh_iap["id"]}
+                                        }
+                                    },
+                                }
+                            },
+                        )
+                        print(f"[asc] created inAppPurchaseSubmissions for {fresh_iap['id']}")
+                    else:
+                        raise
             else:
-                print(f"[asc] inAppPurchaseV2 {args.iap_product_id} already in submission {primary_id}")
+                print(f"[asc] IAP item already staged in submission {primary_id}; keeping intact")
 
     if args.submit:
         print(f"[asc] submitting reviewSubmission {primary_id}...")
@@ -880,10 +946,7 @@ def main() -> int:
     final_sub, final_items = get_submission_items(session, primary_id)
     print(f"[asc] reviewSubmission {primary_id}: state={final_sub.get('attributes', {}).get('state')}")
     for it in final_items:
-        print(
-            f"[asc]   item {it['id']} | state={it.get('attributes', {}).get('state')} "
-            f"| targets={item_targets(it)}"
-        )
+        print(f"[asc]   {format_item_summary(it)}")
     final_ver = req(session, "GET", f"/v1/appStoreVersions/{version_id}")["data"]
     print(
         f"[asc] appStoreVersion {args.version_name}: state={final_ver.get('attributes', {}).get('appStoreState')}"

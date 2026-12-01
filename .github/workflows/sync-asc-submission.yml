@@ -10,7 +10,7 @@ on:
       version_name:
         description: 'Target iOS marketing version'
         required: true
-        default: '2.0.2'
+        default: '2.0.4'
       build_number:
         description: 'Target iOS build number'
         required: true
