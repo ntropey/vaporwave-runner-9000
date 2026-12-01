@@ -146,14 +146,21 @@ jobs:
           STEM_KEYSTORE_BASE64: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_BASE64 }}
           STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
           STEM_KEY_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEY_PASSWORD }}
+          DOLCE_KEYSTORE_BASE64: ${{ secrets.DOLCE_COLORE_ANDROID_KEYSTORE_BASE64 }}
+          DOLCE_KEYSTORE_PASSWORD: ${{ secrets.DOLCE_COLORE_ANDROID_KEYSTORE_PASSWORD }}
+          DOLCE_KEY_PASSWORD: ${{ secrets.DOLCE_COLORE_ANDROID_KEY_PASSWORD }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ "$TARGET_APP" = "stem-studio" ] && [ -n "$STEM_KEYSTORE_BASE64" ] && [ -n "$STEM_KEYSTORE_PASSWORD" ]; then
             echo -n "$STEM_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
-            echo "use_stem_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_mode=stem" >> "$GITHUB_OUTPUT"
             echo "Restored STEM_STUDIO_ANDROID_KEYSTORE_BASE64."
+          elif [ "$TARGET_APP" = "dolce-colore" ] && [ -n "$DOLCE_KEYSTORE_BASE64" ] && [ -n "$DOLCE_KEYSTORE_PASSWORD" ]; then
+            echo -n "$DOLCE_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
+            echo "keystore_mode=dolce" >> "$GITHUB_OUTPUT"
+            echo "Restored DOLCE_COLORE_ANDROID_KEYSTORE_BASE64."
           else
             if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
               echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
@@ -164,7 +171,7 @@ jobs:
             else
               echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.keystore"
             fi
-            echo "use_stem_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "keystore_mode=default" >> "$GITHUB_OUTPUT"
             echo "Restored ANDROID_KEYSTORE_BASE64."
           fi
 
@@ -183,17 +190,24 @@ jobs:
       - name: Build signed release bundle (Stem Studio / Dolce Colore)
         if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
         env:
-          USE_STEM_KEYSTORE: ${{ steps.keystore.outputs.use_stem_keystore }}
+          KEYSTORE_MODE: ${{ steps.keystore.outputs.keystore_mode }}
           STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
           STEM_KEY_ALIAS: ${{ secrets.STEM_STUDIO_ANDROID_KEY_ALIAS }}
           STEM_KEY_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEY_PASSWORD }}
+          DOLCE_KEYSTORE_PASSWORD: ${{ secrets.DOLCE_COLORE_ANDROID_KEYSTORE_PASSWORD }}
+          DOLCE_KEY_ALIAS: ${{ secrets.DOLCE_COLORE_ANDROID_KEY_ALIAS }}
+          DOLCE_KEY_PASSWORD: ${{ secrets.DOLCE_COLORE_ANDROID_KEY_PASSWORD }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ "$USE_STEM_KEYSTORE" = "true" ]; then
+          if [ "$KEYSTORE_MODE" = "stem" ]; then
             export KEYSTORE_PASSWORD="$STEM_KEYSTORE_PASSWORD"
             export KEY_ALIAS="${STEM_KEY_ALIAS:-android}"
             export KEY_PASSWORD="${STEM_KEY_PASSWORD:-$STEM_KEYSTORE_PASSWORD}"
+          elif [ "$KEYSTORE_MODE" = "dolce" ]; then
+            export KEYSTORE_PASSWORD="$DOLCE_KEYSTORE_PASSWORD"
+            export KEY_ALIAS="${DOLCE_KEY_ALIAS:-dolce-upload}"
+            export KEY_PASSWORD="${DOLCE_KEY_PASSWORD:-$DOLCE_KEYSTORE_PASSWORD}"
           else
             export KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
             export KEY_ALIAS="android"
