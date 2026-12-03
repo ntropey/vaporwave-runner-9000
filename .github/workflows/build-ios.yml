@@ -7,9 +7,8 @@ on:
         description: 'Fleet App to Build'
         required: true
         type: choice
-        default: 'logisim-pro'
+        default: 'logisim-lite'
         options:
-          - 'logisim-pro'
           - 'logisim-lite'
           - 'hodoku_revisited'
           - 'nonogram_revisited'
@@ -89,13 +88,6 @@ jobs:
           echo "Target App: $APP"
 
           case "$APP" in
-            "logisim-pro")
-              REPO="ntropey/logisim_revisited"
-              BUNDLE_ID="com.revisitedlabs.logisim"
-              WORKSPACE_PATH="packages/app/ios/App/App.xcodeproj"
-              PROV_SECRET="${{ secrets.PROV_LOGISIM }}"
-              BUILD_TYPE="pnpm-logisim-pro"
-              ;;
             "logisim-lite")
               REPO="ntropey/logisim_revisited"
               BUNDLE_ID="com.revisitedlabs.logisim"
@@ -185,14 +177,6 @@ jobs:
           fi
 
           case "$BUILD_TYPE" in
-            "pnpm-logisim-pro")
-              if [ -n "$BUILD_NUMBER" ]; then
-                sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" packages/app/ios/App/App.xcodeproj/project.pbxproj
-              fi
-              pnpm install
-              pnpm --filter @logisim/app build
-              cd packages/app && npx cap sync ios
-              ;;
             "pnpm-logisim-lite")
               BUILD_NUM="${BUILD_NUMBER:-3}"
               sed -i '' 's/Logisim Revisited/LogicSim/g' packages/app/capacitor.config.ts
