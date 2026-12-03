@@ -108,11 +108,19 @@ jobs:
           gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D app_src/weights -R ntropey/stem-studio
           ls -lh app_src/weights/htdemucs_fp16weights_pruned.onnx
 
-      - name: Download On-Device Model Weights (Dolce Colore)
+      - name: Prepare On-Device Model Weights (Dolce Colore)
         if: inputs.target_app == 'dolce-colore'
         run: |
-          mkdir -p app_src/weights
-          curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o app_src/weights/ddcolor-tiny-mobile.onnx
+          mkdir -p app_src/models app_src/weights
+          echo "Downloading DDColor tiny FP16 source model..."
+          curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o app_src/models/ddcolor-tiny-fp16.onnx
+          python3 -m venv "$RUNNER_TEMP/ddcolor-venv"
+          "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnx numpy
+          "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnxruntime || true
+          echo "Rewriting the DDColor graph to float32 compute..."
+          "$RUNNER_TEMP/ddcolor-venv/bin/python" app_src/tools/export_mobile_ddcolor.py \
+            --input app_src/models/ddcolor-tiny-fp16.onnx \
+            --output app_src/weights/ddcolor-tiny-mobile.onnx
           ls -lh app_src/weights/ddcolor-tiny-mobile.onnx
 
       - name: Build web assets and sync Capacitor Android (LogicSim)

@@ -17,3 +17,5 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
 ## Usage
 
 Trigger builds on-demand via GitHub Actions `workflow_dispatch` selecting the target project and branch. Download compiled binaries from private releases in `ntropey/revisited-builds-private` (zero public Actions artifacts).
+
+See [INFRASTRUCTURE.md](INFRASTRUCTURE.md) for measured build times, Actions cost, the ARM64 coverage gap, and when (not) to move to dedicated compute.

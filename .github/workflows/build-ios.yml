@@ -273,9 +273,16 @@ jobs:
               if [ -n "$BUILD_NUMBER" ]; then
                 sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" ios/App/App.xcodeproj/project.pbxproj
               fi
-              mkdir -p weights
-              echo "Downloading DDColor tiny FP16 ONNX model..."
-              curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o weights/ddcolor-tiny-mobile.onnx
+              mkdir -p models weights
+              echo "Downloading DDColor tiny FP16 source model..."
+              curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o models/ddcolor-tiny-fp16.onnx
+              python3 -m venv "$RUNNER_TEMP/ddcolor-venv"
+              "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnx numpy
+              "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnxruntime || true
+              echo "Rewriting the DDColor graph to float32 compute..."
+              "$RUNNER_TEMP/ddcolor-venv/bin/python" tools/export_mobile_ddcolor.py \
+                --input models/ddcolor-tiny-fp16.onnx \
+                --output weights/ddcolor-tiny-mobile.onnx
               ls -lh weights/ddcolor-tiny-mobile.onnx
               cd frontend
               npm ci || npm install
