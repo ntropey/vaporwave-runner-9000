@@ -1,0 +1,256 @@
+name: Build macOS DMG (Dolce Colore)
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Git branch of ntropey/dolce-colore'
+        required: true
+        default: 'main'
+      edition:
+        description: 'Edition baked into the app bundle'
+        required: true
+        type: choice
+        default: 'standard'
+        options:
+          - 'standard'
+          - 'pro'
+      version:
+        description: 'Override app version (optional; must match a released tag)'
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      branch:
+        description: 'Git branch of ntropey/dolce-colore'
+        required: true
+        type: string
+      edition:
+        description: 'Edition baked into the app bundle'
+        required: false
+        type: string
+        default: 'standard'
+      version:
+        description: 'Override app version (optional)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  build-dmg:
+    name: Build & Sign macOS DMG (${{ inputs.edition }})
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Select Newest Xcode
+        run: |
+          newest="$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)"
+          sudo xcode-select -s "$newest"
+          xcodebuild -version
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Clone app repository
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          echo "Cloning ntropey/dolce-colore (branch: ${BRANCH})..."
+          git clone --depth 1 --branch "$BRANCH" \
+            "https://x-access-token:${GH_PAT}@github.com/ntropey/dolce-colore.git" app_src
+
+      - name: Install Python and frontend dependencies
+        working-directory: app_src
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install onnx onnxruntime numpy \
+            opencv-python-headless pywebview fastapi uvicorn pillow pyinstaller \
+            python-multipart websockets
+          (cd frontend && (npm ci || npm install))
+
+      - name: Apply version override
+        working-directory: app_src
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VERSION" ]; then
+            echo "Using app_version.py as committed."
+            exit 0
+          fi
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          ver = os.environ["VERSION"]
+          p = Path("app_version.py")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(r'(__version__\s*=\s*["\'])[^"\']+(["\'])', rf'\g<1>{ver}\g<2>', text, count=1)
+          if count != 1:
+              raise SystemExit("Failed to update __version__ in app_version.py")
+          p.write_text(updated, encoding="utf-8")
+          print(f"Updated app_version.py to {ver}")
+          PY
+
+      - name: Prepare model and FFmpeg
+        working-directory: app_src
+        run: |
+          set -euo pipefail
+          mkdir -p models tools
+          echo "Downloading DDColor tiny FP16 source model..."
+          curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" \
+            -o models/ddcolor-tiny-fp16.onnx
+
+          # Apple Silicon runs the CoreML execution provider, which -- like the
+          # ARM64 mobile CPU path -- executes float16 kernels natively and mutes
+          # colorized photos into a green/olive cast. Rewrite the graph to float32
+          # compute under the filename the engine looks for, so the bundled model
+          # replaces the upstream download at runtime.
+          echo "Rewriting the DDColor graph to float32 compute (Apple Silicon / CoreML)..."
+          python tools/export_mobile_ddcolor.py \
+            --input models/ddcolor-tiny-fp16.onnx \
+            --output models/ddcolor-tiny-fp16.onnx.converted \
+            --overwrite
+          mv models/ddcolor-tiny-fp16.onnx.converted models/ddcolor-tiny-fp16.onnx
+          rm -f models/*.sha256
+          ls -lh models/ddcolor-tiny-fp16.onnx
+
+          # Static arm64 build. Homebrew's ffmpeg is linked against /opt/homebrew
+          # dylibs and cannot be bundled, and evermeet.cx only publishes x86_64
+          # (Rosetta). ffmpeg-static ships a self-contained darwin-arm64 binary.
+          FFMPEG_STATIC_TAG="b6.1.1"
+          echo "Fetching static FFmpeg (darwin-arm64, ${FFMPEG_STATIC_TAG})..."
+          curl -fSL "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_STATIC_TAG}/ffmpeg-darwin-arm64" \
+            -o tools/ffmpeg
+          chmod +x tools/ffmpeg
+          ./tools/ffmpeg -version | head -n 1
+
+      - name: Build .app and .dmg
+        working-directory: app_src
+        env:
+          EDITION: ${{ inputs.edition }}
+          DOLCE_MAC_IDENTITY: ${{ secrets.MACOS_DEV_ID_IDENTITY }}
+        run: |
+          set -euo pipefail
+          python build_macos.py --edition "$EDITION"
+          ls -lh dist-installer/*.dmg
+
+      - name: Code Sign, Notarize & Staple DMG (Developer ID)
+        working-directory: app_src
+        env:
+          P12_B64: ${{ secrets.MACOS_DEV_ID_P12_BASE64 }}
+          P12_PASS: ${{ secrets.MACOS_DEV_ID_P12_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.MACOS_DEV_ID_IDENTITY }}
+          ASC_KEY_ID: ${{ secrets.KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ISSUER_ID }}
+          ASC_KEY_B64: ${{ secrets.KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$P12_B64" ]; then
+            echo "MACOS_DEV_ID_P12_BASE64 not set; shipping an unsigned DMG."
+            exit 0
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/macos-devid.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 16)"
+          P12_PATH="$RUNNER_TEMP/devid.p12"
+          ENTITLEMENTS="$RUNNER_TEMP/entitlements.plist"
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+
+          echo "$P12_B64" | base64 --decode > "$P12_PATH"
+          echo "$ASC_KEY_B64" | base64 --decode > "$ASC_KEY_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$P12_PATH" -P "$P12_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | sed -e 's/^[[:space:]]*//' -e 's/"//g')
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+          cat <<'EOF' > "$ENTITLEMENTS"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.cs.allow-jit</key>
+            <true/>
+            <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+            <true/>
+            <key>com.apple.security.cs.disable-library-validation</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          APP_BUNDLE="$(find dist -maxdepth 1 -name '*.app' | head -n 1)"
+          DMG_PATH="$(ls dist-installer/*_macOS.dmg | head -n 1)"
+          VOL_NAME="$(basename "$APP_BUNDLE" .app)"
+          STAGING="$RUNNER_TEMP/dmg_staging"
+          rm -rf "$STAGING"
+          mkdir -p "$STAGING"
+
+          echo "Signing nested Mach-O binaries inside $APP_BUNDLE..."
+          find "$APP_BUNDLE" -type f \( -name "*.dylib" -o -name "*.so" -o -perm -111 \) | while IFS= read -r bin; do
+            if file "$bin" | grep -q "Mach-O"; then
+              codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$bin"
+            fi
+          done
+
+          echo "Signing app bundle $APP_BUNDLE..."
+          codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+          codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+          echo "Repacking signed DMG -> $DMG_PATH..."
+          cp -R "$APP_BUNDLE" "$STAGING/"
+          rm -f "$DMG_PATH"
+          hdiutil create -volname "$VOL_NAME" -srcfolder "$STAGING" -ov -format UDZO "$DMG_PATH"
+          codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+
+          echo "Submitting $DMG_PATH to Apple Notary Service..."
+          xcrun notarytool submit "$DMG_PATH" \
+            --key "$ASC_KEY_PATH" \
+            --key-id "$ASC_KEY_ID" \
+            --issuer "$ASC_ISSUER_ID" \
+            --wait
+
+          echo "Stapling notarization ticket..."
+          xcrun stapler staple "$DMG_PATH"
+          xcrun stapler validate "$DMG_PATH"
+          echo "SIGNED & NOTARIZED OK: $DMG_PATH"
+
+          rm -f "$P12_PATH" "$ASC_KEY_PATH"
+
+      - name: Upload DMG to Private Vault
+        working-directory: app_src
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          BRANCH: ${{ inputs.branch }}
+          TAG: dolce-colore-macos-${{ inputs.edition }}
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          shopt -s nullglob
+          FILES=(dist-installer/*)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No files in dist-installer/" >&2
+            exit 1
+          fi
+          NOTES="Built from \`ntropey/dolce-colore\` (\`${BRANCH}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "${FILES[@]}"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "${FILES[@]}"
+          fi
+          echo "Uploaded build asset(s) to private vault release: $TAG"
