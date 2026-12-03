@@ -9,6 +9,7 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
 - **iOS (`build-ios.yml`):** GitHub Actions macOS (Apple Silicon), Node 22, pnpm 12, newest Xcode, manual Apple Distribution signing, direct TestFlight / App Store Connect upload.
 - **Android (`build-android.yml`):** GitHub Actions Ubuntu, Node 22, pnpm 12, Java 21, signed `.aab` uploaded privately to `ntropey/revisited-builds-private` (`<target_app>-android`).
 - **macOS (`build-macos-academic.yml`):** Signed and notarized `.dmg` uploaded privately to `ntropey/revisited-builds-private` (`logisim-<edition>-macos`).
+- **macOS Dolce Colore (`build-macos-dolce.yml`):** Signed and notarized `.dmg` for `standard` / `pro`, Apple Silicon PyInstaller bundle with the float32-compute DDColor graph and a static FFmpeg, uploaded privately to `ntropey/revisited-builds-private` (`dolce-colore-macos-<edition>`).
 - **Windows (`build-windows.yml`):** GitHub Actions `windows-latest`, Python 3.12 + PyInstaller + Windows SDK `makeappx.exe`, verified `.msix` / `.msixbundle` (and optional portable `.zip`) uploaded privately to `ntropey/revisited-builds-private` (`<target_app>-windows`).
   - Supported `target_app` values: `logisim-lite`, `logisim-pro`, `logisim-academic`, `stem-studio`, `dolce-colore-lite`, `dolce-colore-pro`.
 - **CircuitBender 1984 (`build-circuitbender-plugin.yml`):** Builds macOS AU/VST3 `.dmg` and Windows x64 VST3 `.zip`, uploaded privately to `ntropey/revisited-builds-private` (`circuitbender1984-macos`, `circuitbender1984-windows`).

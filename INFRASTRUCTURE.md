@@ -13,7 +13,8 @@ artifact purge.
 | --- | --- | --- |
 | iOS archive + TestFlight upload | `macos-latest` | ~2m50s |
 | Android signed AAB | `ubuntu-latest` | ~2m10s |
-| Windows MSIX | `windows-latest` | ~5–8 min |
+| macOS signed + notarized DMG | `macos-latest` | ~8–12 min (PyInstaller + notary wait) |
+| Windows MSIX / MSIXBUNDLE | `windows-latest` | ~5–8 min |
 
 Measured on 2026-12-02 (Dolce Colore 2.2.1): Android 2m11s including a 135 MB model download, a
 Python venv, the ONNX graph rewrite, Gradle, signing and the private-vault upload; iOS 2m53s
@@ -47,6 +48,8 @@ Fixes, cheapest first:
 
 1. **Add an `ubuntu-24.04-arm` job** that loads the packaged model through ONNX Runtime on ARM64 and
    asserts chroma standard deviation. This catches the whole class of fp16/ARM regressions at ~$0.
+   (`build-macos-dolce.yml` already runs the exporter, its graph guard and the chroma runtime check on
+   an ARM64 macOS runner, so desktop is covered today; mobile still relies on TestFlight / Play.)
 2. **Real-device checks stay on TestFlight and Play internal testing** — that is the verification
    channel for what CI cannot emulate.
 3. Only if GPU behaviour itself must be tested (not just ARM64 CPU) does a GPU runner make sense.
