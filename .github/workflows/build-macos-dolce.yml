@@ -135,11 +135,13 @@ jobs:
           chmod +x tools/ffmpeg
           ./tools/ffmpeg -version | head -n 1
 
+      # build_macos.py signs when DOLCE_MAC_IDENTITY is set, but the Developer ID
+      # certificate is only imported in the next step, so let it build unsigned
+      # here and sign every binary explicitly afterwards.
       - name: Build .app and .dmg
         working-directory: app_src
         env:
           EDITION: ${{ inputs.edition }}
-          DOLCE_MAC_IDENTITY: ${{ secrets.MACOS_DEV_ID_IDENTITY }}
         run: |
           set -euo pipefail
           python build_macos.py --edition "$EDITION"
