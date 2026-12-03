@@ -11,7 +11,7 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
 - **macOS (`build-macos-academic.yml`):** Signed and notarized `.dmg` uploaded privately to `ntropey/revisited-builds-private` (`logisim-<edition>-macos`).
 - **macOS Dolce Colore (`build-macos-dolce.yml`):** Signed and notarized `.dmg` for `standard` / `pro`, Apple Silicon PyInstaller bundle with the float32-compute DDColor graph and a static FFmpeg, uploaded privately to `ntropey/revisited-builds-private` (`dolce-colore-macos-<edition>`).
 - **Windows (`build-windows.yml`):** GitHub Actions `windows-latest`, Python 3.12 + PyInstaller + Windows SDK `makeappx.exe`, verified `.msix` / `.msixbundle` (and optional portable `.zip`) uploaded privately to `ntropey/revisited-builds-private` (`<target_app>-windows`).
-  - Supported `target_app` values: `logisim-lite`, `logisim-pro`, `logisim-academic`, `stem-studio`, `dolce-colore-lite`, `dolce-colore-pro`.
+  - Supported `target_app` values: `logisim-lite`, `logisim-academic`, `stem-studio`, `dolce-colore-lite`, `dolce-colore-pro`.
 - **CircuitBender 1984 (`build-circuitbender-plugin.yml`):** Builds macOS AU/VST3 `.dmg` and Windows x64 VST3 `.zip`, uploaded privately to `ntropey/revisited-builds-private` (`circuitbender1984-macos`, `circuitbender1984-windows`).
 - **Vault Check & Artifact Purge (`purge-artifacts.yml`):** Verifies `GH_PAT` write access to `ntropey/revisited-builds-private` and purges stray public Actions artifacts (nightly schedule or manual `dry_run` / `delete_all` dispatch).
 

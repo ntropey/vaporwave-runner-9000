@@ -10,7 +10,6 @@ on:
         default: 'logisim-lite'
         options:
           - 'logisim-lite'
-          - 'logisim-pro'
           - 'logisim-academic'
           - 'stem-studio'
           - 'dolce-colore'
@@ -121,12 +120,6 @@ jobs:
               REPO="ntropey/logisim_revisited"
               BUILD_TYPE="logisim"
               EDITION="lite"
-              OUT_DIR="packages/app/dist-installer"
-              ;;
-            "logisim-pro")
-              REPO="ntropey/logisim_revisited"
-              BUILD_TYPE="logisim"
-              EDITION="pro"
               OUT_DIR="packages/app/dist-installer"
               ;;
             "logisim-academic")
