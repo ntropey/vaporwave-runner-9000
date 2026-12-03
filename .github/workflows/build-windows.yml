@@ -555,4 +555,16 @@ jobs:
           else
             gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "${FILES[@]}"
           fi
+          # --clobber only replaces same-named files, and these asset names carry the
+          # version, so old builds pile up inside the same release. Keep exactly what
+          # this run uploaded so the vault always exposes one current artifact.
+          KEEP="$(printf '%s\n' "${FILES[@]}" | xargs -n 1 basename)"
+          gh api "repos/$VAULT/releases/tags/$TAG" --paginate \
+            -q '.assets[] | "\(.id) \(.name)"' |
+            while read -r asset_id asset_name; do
+              if ! printf '%s\n' "$KEEP" | grep -qxF "$asset_name"; then
+                echo "Pruning stale asset: $asset_name"
+                gh api -X DELETE "repos/$VAULT/releases/assets/$asset_id" >/dev/null
+              fi
+            done
           echo "Uploaded build asset(s) to private vault release: $TAG"
