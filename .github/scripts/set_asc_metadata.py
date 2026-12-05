@@ -45,22 +45,6 @@ def main() -> int:
     app_id = app["id"]
     print(f"[asc] app={app['attributes'].get('name')} ({app_id})")
 
-    app_infos = req(session, "GET", f"/v1/apps/{app_id}/appInfos").get("data", [])
-    if not app_infos:
-        raise AscError("No appInfos found")
-    for info in app_infos:
-        print(f"[asc] appInfo {info['id']} state={info.get('attributes', {}).get('state')}")
-    app_info = app_infos[0]
-    info_locs = req(
-        session, "GET", f"/v1/appInfos/{app_info['id']}/appInfoLocalizations"
-    ).get("data", [])
-    info_loc = find_locale(info_locs, args.locale, "app info")
-    info_attrs = info_loc.get("attributes", {})
-    print(
-        f"[asc] current appInfo/{args.locale}: "
-        f"name={info_attrs.get('name')!r} subtitle={info_attrs.get('subtitle')!r}"
-    )
-
     versions = req(
         session,
         "GET",
@@ -77,9 +61,47 @@ def main() -> int:
     )
     if not version:
         raise AscError(f"iOS version {args.version_name!r} not found")
+    version_state = version.get("attributes", {}).get("appStoreState")
     print(
         f"[asc] version {args.version_name} state="
-        f"{version.get('attributes', {}).get('appStoreState')} id={version['id']}"
+        f"{version_state} id={version['id']}"
+    )
+
+    app_infos = req(session, "GET", f"/v1/apps/{app_id}/appInfos").get("data", [])
+    if not app_infos:
+        raise AscError("No appInfos found")
+    for info in app_infos:
+        attrs = info.get("attributes", {})
+        print(
+            f"[asc] appInfo {info['id']} state={attrs.get('state')} "
+            f"appStoreState={attrs.get('appStoreState')}"
+        )
+
+    def info_state(info: dict) -> str | None:
+        attrs = info.get("attributes", {})
+        return attrs.get("state") or attrs.get("appStoreState")
+
+    # Two app infos exist while a release is pending: one for the live app and
+    # one that takes effect with the next version. Prefer the record whose state
+    # matches the target version, then any non-live record.
+    app_info = next(
+        (info for info in app_infos if info_state(info) == version_state), None
+    )
+    if app_info is None:
+        app_info = next(
+            (info for info in app_infos if info_state(info) != "READY_FOR_DISTRIBUTION"),
+            app_infos[0],
+        )
+    print(f"[asc] selected appInfo {app_info['id']} state={info_state(app_info)}")
+
+    info_locs = req(
+        session, "GET", f"/v1/appInfos/{app_info['id']}/appInfoLocalizations"
+    ).get("data", [])
+    info_loc = find_locale(info_locs, args.locale, "app info")
+    info_attrs = info_loc.get("attributes", {})
+    print(
+        f"[asc] current appInfo/{args.locale}: "
+        f"name={info_attrs.get('name')!r} subtitle={info_attrs.get('subtitle')!r}"
     )
 
     version_locs = req(
