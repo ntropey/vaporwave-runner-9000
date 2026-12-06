@@ -828,6 +828,7 @@ def main() -> int:
     parser.add_argument("--build-number", default="13")
     parser.add_argument("--iap-product-id", default="com.revisitedlabs.stemstudio.pro")
     parser.add_argument("--release-notes", default="")
+    parser.add_argument("--app-event-id", default="")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--submit", action="store_true")
     args = parser.parse_args()
@@ -926,6 +927,21 @@ def main() -> int:
             else:
                 print(f"[asc] IAP item already staged in submission {primary_id}; keeping intact")
 
+    if args.app_event_id:
+        has_event = any(
+            it.get("attributes", {}).get("state") != "REMOVED"
+            and item_targets(it).get("appEvent", (None, None))[1] == args.app_event_id
+            for it in current_items
+        )
+        if not has_event:
+            attach_submission_item(
+                session, primary_id, "appEvent", "appEvents", args.app_event_id
+            )
+        else:
+            print(
+                f"[asc] appEvent {args.app_event_id} already in submission {primary_id}"
+            )
+
     if args.submit:
         print(f"[asc] submitting reviewSubmission {primary_id}...")
         req(
@@ -954,6 +970,12 @@ def main() -> int:
     if iap_id:
         final_iap = req(session, "GET", f"/v2/inAppPurchases/{iap_id}")["data"]
         print(f"[asc] inAppPurchaseV2 {args.iap_product_id}: state={final_iap.get('attributes', {}).get('state')}")
+    if args.app_event_id:
+        final_event = req(session, "GET", f"/v1/appEvents/{args.app_event_id}")["data"]
+        print(
+            f"[asc] appEvent {args.app_event_id}: "
+            f"state={final_event.get('attributes', {}).get('eventState')}"
+        )
 
     return 0
 

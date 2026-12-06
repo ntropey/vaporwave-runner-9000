@@ -23,6 +23,10 @@ on:
         description: "Optional What's New text (blank keeps existing or fills update default if empty)"
         required: false
         default: ''
+      app_event_id:
+        description: 'Optional appEvent ID to bundle with the version (blank skips)'
+        required: false
+        default: ''
       dry_run:
         description: 'Inspect only (no mutations or cancellations)'
         type: boolean
@@ -66,6 +70,7 @@ jobs:
           BUILD_NUMBER: ${{ inputs.build_number }}
           IAP_PRODUCT_ID: ${{ inputs.iap_product_id }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
+          APP_EVENT_ID: ${{ inputs.app_event_id }}
           DRY_RUN: ${{ inputs.dry_run }}
           SUBMIT: ${{ inputs.submit }}
         run: |
@@ -75,6 +80,7 @@ jobs:
             --build-number "$BUILD_NUMBER"
             --iap-product-id "$IAP_PRODUCT_ID"
           )
+          if [ -n "$APP_EVENT_ID" ]; then args+=(--app-event-id "$APP_EVENT_ID"); fi
           if [ -n "$RELEASE_NOTES" ]; then
             args+=(--release-notes "$RELEASE_NOTES")
           fi
