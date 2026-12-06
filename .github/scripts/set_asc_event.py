@@ -188,6 +188,7 @@ def main() -> int:
     parser.add_argument("--event-end", default="2027-01-02T07:59:00Z")
     parser.add_argument("--card-path", default="")
     parser.add_argument("--details-path", default="")
+    parser.add_argument("--update-schedule", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -227,6 +228,34 @@ def main() -> int:
     if existing:
         print("[asc] target event already exists")
         print_event_details(session, existing)
+        if args.update_schedule:
+            territories = all_territory_ids(session)
+            schedule = [
+                {
+                    "territories": territories,
+                    "publishStart": publish_start,
+                    "eventStart": event_start,
+                    "eventEnd": args.event_end,
+                }
+            ]
+            print(
+                f"[asc] updating schedule publishStart={publish_start} "
+                f"eventStart={event_start} eventEnd={args.event_end}"
+            )
+            if not args.dry_run:
+                req(
+                    session,
+                    "PATCH",
+                    f"/v1/appEvents/{existing['id']}",
+                    json={
+                        "data": {
+                            "type": "appEvents",
+                            "id": existing["id"],
+                            "attributes": {"territorySchedules": schedule},
+                        }
+                    },
+                )
+                print("[asc] schedule updated")
     else:
         territories = all_territory_ids(session)
         print(f"[asc] territories={len(territories)}")

@@ -59,10 +59,22 @@ on:
         description: 'Purchase requirement'
         required: true
         default: 'IN_APP_PURCHASE'
+      publish_start:
+        description: 'Publish start (ISO 8601 UTC; blank uses now+5m)'
+        required: false
+        default: ''
+      event_start:
+        description: 'Event start (ISO 8601 UTC; blank uses publish start)'
+        required: false
+        default: ''
       event_end:
         description: 'Event end (ISO 8601 UTC)'
         required: true
         default: '2027-01-02T07:59:00Z'
+      update_schedule:
+        description: 'Patch an existing event schedule'
+        type: boolean
+        default: false
       dry_run:
         description: 'Inspect only'
         type: boolean
@@ -113,7 +125,10 @@ jobs:
           PRIORITY: ${{ inputs.priority }}
           PURPOSE: ${{ inputs.purpose }}
           PURCHASE_REQUIREMENT: ${{ inputs.purchase_requirement }}
+          PUBLISH_START: ${{ inputs.publish_start }}
+          EVENT_START: ${{ inputs.event_start }}
           EVENT_END: ${{ inputs.event_end }}
+          UPDATE_SCHEDULE: ${{ inputs.update_schedule }}
           CARD_PATH: ${{ inputs.card_path }}
           DETAILS_PATH: ${{ inputs.details_path }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -131,6 +146,9 @@ jobs:
             --purchase-requirement "$PURCHASE_REQUIREMENT"
             --event-end "$EVENT_END"
           )
+          if [ -n "$PUBLISH_START" ]; then args+=(--publish-start "$PUBLISH_START"); fi
+          if [ -n "$EVENT_START" ]; then args+=(--event-start "$EVENT_START"); fi
+          if [ "$UPDATE_SCHEDULE" = "true" ]; then args+=(--update-schedule); fi
           if [ -n "$CARD_PATH" ]; then args+=(--card-path "app_assets/$CARD_PATH"); fi
           if [ -n "$DETAILS_PATH" ]; then args+=(--details-path "app_assets/$DETAILS_PATH"); fi
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
