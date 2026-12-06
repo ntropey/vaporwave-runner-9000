@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import requests
 
 from sync_asc_submission import AscError, asc_session, find_app, req
 
@@ -72,6 +76,93 @@ def print_event_details(session, event: dict) -> None:
             )
 
 
+def find_localization(session, event_id: str, locale: str) -> dict | None:
+    locs = req(session, "GET", f"/v1/appEvents/{event_id}/localizations").get(
+        "data", []
+    )
+    for loc in locs:
+        if loc.get("attributes", {}).get("locale") == locale:
+            return loc
+    return None
+
+
+def existing_screenshots(session, localization_id: str) -> list[dict]:
+    return req(
+        session,
+        "GET",
+        f"/v1/appEventLocalizations/{localization_id}/appEventScreenshots",
+    ).get("data", [])
+
+
+def upload_screenshot(
+    session, localization_id: str, path: Path, asset_type: str
+) -> str:
+    data = path.read_bytes()
+    payload = {
+        "data": {
+            "type": "appEventScreenshots",
+            "attributes": {
+                "fileName": path.name,
+                "fileSize": len(data),
+                "appEventAssetType": asset_type,
+            },
+            "relationships": {
+                "appEventLocalization": {
+                    "data": {
+                        "type": "appEventLocalizations",
+                        "id": localization_id,
+                    }
+                }
+            },
+        }
+    }
+    shot = req(session, "POST", "/v1/appEventScreenshots", json=payload)["data"]
+    shot_id = shot["id"]
+    ops = shot.get("attributes", {}).get("uploadOperations", [])
+    if not ops:
+        raise AscError(f"No uploadOperations returned for {path.name}")
+    print(f"[asc] uploading {asset_type} {path.name} ({len(data)} bytes, {len(ops)} part(s))")
+    for op in ops:
+        headers = {h["name"]: h["value"] for h in op.get("requestHeaders", [])}
+        offset = int(op.get("offset", 0))
+        length = int(op.get("length", len(data)))
+        chunk = data[offset : offset + length]
+        response = requests.put(
+            op["url"], data=chunk, headers=headers, timeout=180
+        )
+        if response.status_code >= 400:
+            raise AscError(
+                f"Upload part failed for {path.name}: "
+                f"HTTP {response.status_code} {response.text[:500]}"
+            )
+    req(
+        session,
+        "PATCH",
+        f"/v1/appEventScreenshots/{shot_id}",
+        json={
+            "data": {
+                "type": "appEventScreenshots",
+                "id": shot_id,
+                "attributes": {"uploaded": True},
+            }
+        },
+    )
+    for _ in range(60):
+        state = (
+            req(session, "GET", f"/v1/appEventScreenshots/{shot_id}")
+            .get("data", {})
+            .get("attributes", {})
+            .get("assetDeliveryState", {})
+            .get("state")
+        )
+        if state in {"COMPLETE", "FAILED"}:
+            print(f"[asc] {asset_type} state={state} id={shot_id}")
+            return state
+        time.sleep(2)
+    print(f"[asc] {asset_type} still processing id={shot_id}")
+    return "PROCESSING"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle-id", default="com.revisitedlabs.stemstudio")
@@ -95,6 +186,8 @@ def main() -> int:
     parser.add_argument("--publish-start", default="")
     parser.add_argument("--event-start", default="")
     parser.add_argument("--event-end", default="2027-01-02T07:59:00Z")
+    parser.add_argument("--card-path", default="")
+    parser.add_argument("--details-path", default="")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -130,81 +223,116 @@ def main() -> int:
         )
 
     existing = find_event(session, app_id, args.reference_name)
+    event = existing
     if existing:
         print("[asc] target event already exists")
         print_event_details(session, existing)
-        return 0
+    else:
+        territories = all_territory_ids(session)
+        print(f"[asc] territories={len(territories)}")
 
-    territories = all_territory_ids(session)
-    print(f"[asc] territories={len(territories)}")
+        attributes = {
+            "referenceName": args.reference_name,
+            "badge": args.badge,
+            "primaryLocale": args.locale,
+            "priority": args.priority,
+            "purchaseRequirement": args.purchase_requirement,
+            "purpose": args.purpose,
+            "territorySchedules": [
+                {
+                    "territories": territories,
+                    "publishStart": publish_start,
+                    "eventStart": event_start,
+                    "eventEnd": args.event_end,
+                }
+            ],
+        }
+        print(
+            f"[asc] schedule publishStart={publish_start} "
+            f"eventStart={event_start} eventEnd={args.event_end}"
+        )
+        print(
+            f"[asc] event metadata name={args.event_name!r} "
+            f"short={args.short_description!r} long={args.long_description!r}"
+        )
 
-    attributes = {
-        "referenceName": args.reference_name,
-        "badge": args.badge,
-        "primaryLocale": args.locale,
-        "priority": args.priority,
-        "purchaseRequirement": args.purchase_requirement,
-        "purpose": args.purpose,
-        "territorySchedules": [
-            {
-                "territories": territories,
-                "publishStart": publish_start,
-                "eventStart": event_start,
-                "eventEnd": args.event_end,
+        if args.dry_run:
+            print("[asc] DRY RUN: event and localization not created")
+            return 0
+
+        event_payload = {
+            "data": {
+                "type": "appEvents",
+                "attributes": attributes,
+                "relationships": {
+                    "app": {"data": {"type": "apps", "id": app_id}},
+                },
             }
-        ],
-    }
-    print(
-        f"[asc] schedule publishStart={publish_start} "
-        f"eventStart={event_start} eventEnd={args.event_end}"
-    )
-    print(
-        f"[asc] event metadata name={args.event_name!r} "
-        f"short={args.short_description!r} long={args.long_description!r}"
-    )
+        }
+        event = req(session, "POST", "/v1/appEvents", json=event_payload)["data"]
+        event_id = event["id"]
+        print(
+            f"[asc] created appEvent {event_id} "
+            f"state={event.get('attributes', {}).get('eventState')}"
+        )
 
+        loc_payload = {
+            "data": {
+                "type": "appEventLocalizations",
+                "attributes": {
+                    "locale": args.locale,
+                    "name": args.event_name,
+                    "shortDescription": args.short_description,
+                    "longDescription": args.long_description,
+                },
+                "relationships": {
+                    "appEvent": {"data": {"type": "appEvents", "id": event_id}},
+                },
+            }
+        }
+        localization = req(
+            session, "POST", "/v1/appEventLocalizations", json=loc_payload
+        )["data"]
+        print(
+            f"[asc] created localization {localization['id']} "
+            f"locale={localization.get('attributes', {}).get('locale')}"
+        )
+
+    if not event:
+        raise AscError("Event creation did not return an event")
+
+    event_id = event["id"]
+    localization = find_localization(session, event_id, args.locale)
+    if not localization:
+        raise AscError(f"No localization for {args.locale!r} on event {event_id}")
+    localization_id = localization["id"]
+
+    media: list[tuple[Path, str]] = []
+    if args.card_path:
+        media.append((Path(args.card_path), "EVENT_CARD"))
+    if args.details_path:
+        media.append((Path(args.details_path), "EVENT_DETAILS_PAGE"))
+    if not media:
+        print("[asc] no media paths supplied; event metadata only")
+        return 0
     if args.dry_run:
-        print("[asc] DRY RUN: event and localization not created")
+        for path, asset_type in media:
+            print(f"[asc] DRY RUN: would upload {asset_type} {path} ({path.stat().st_size} bytes)")
         return 0
 
-    event_payload = {
-        "data": {
-            "type": "appEvents",
-            "attributes": attributes,
-            "relationships": {
-                "app": {"data": {"type": "apps", "id": app_id}},
-            },
-        }
+    shots = existing_screenshots(session, localization_id)
+    existing_types = {
+        shot.get("attributes", {}).get("appEventAssetType") for shot in shots
     }
-    event = req(session, "POST", "/v1/appEvents", json=event_payload)["data"]
-    event_id = event["id"]
-    print(
-        f"[asc] created appEvent {event_id} "
-        f"state={event.get('attributes', {}).get('eventState')}"
-    )
-
-    loc_payload = {
-        "data": {
-            "type": "appEventLocalizations",
-            "attributes": {
-                "locale": args.locale,
-                "name": args.event_name,
-                "shortDescription": args.short_description,
-                "longDescription": args.long_description,
-            },
-            "relationships": {
-                "appEvent": {"data": {"type": "appEvents", "id": event_id}},
-            },
-        }
-    }
-    localization = req(
-        session, "POST", "/v1/appEventLocalizations", json=loc_payload
-    )["data"]
-    print(
-        f"[asc] created localization {localization['id']} "
-        f"locale={localization.get('attributes', {}).get('locale')}"
-    )
-    print("[asc] next: upload the EVENT_CARD and EVENT_DETAILS_PAGE images in ASC")
+    for path, asset_type in media:
+        if asset_type in existing_types:
+            print(f"[asc] {asset_type} already present; skipping")
+            continue
+        if not path.is_file():
+            raise AscError(f"Media file not found: {path}")
+        state = upload_screenshot(session, localization_id, path, asset_type)
+        if state == "FAILED":
+            raise AscError(f"{asset_type} upload failed")
     return 0
 
 
