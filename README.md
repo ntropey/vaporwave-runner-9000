@@ -14,6 +14,7 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
   - Supported `target_app` values: `logisim-lite`, `logisim-academic`, `stem-studio`, `dolce-colore-lite`, `dolce-colore-pro`.
 - **CircuitBender 1984 (`build-circuitbender-plugin.yml`):** Builds macOS AU/VST3 `.dmg` and Windows x64 VST3 `.zip`, uploaded privately to `ntropey/revisited-builds-private` (`circuitbender1984-macos`, `circuitbender1984-windows`).
 - **ASC Metadata (`set-asc-metadata.yml`):** Applies the app name/subtitle and version keywords/promotional text/What's New directly through the App Store Connect API, with a dry-run mode and character-limit validation.
+- **ASC Event (`set-asc-event.yml`):** Creates or updates an in-app event, uploads the 16:9 card and 9:16 details images, and can attach the event to the version review submission.
 - **ASC IAP Price (`set-asc-iap-price.yml`):** Schedules a temporary sale price and the regular price that follows it for an in-app purchase.
 - **Vault Check & Artifact Purge (`purge-artifacts.yml`):** Verifies `GH_PAT` write access to `ntropey/revisited-builds-private` and purges stray public Actions artifacts (nightly schedule or manual `dry_run` / `delete_all` dispatch).
 
