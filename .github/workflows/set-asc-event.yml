@@ -59,6 +59,10 @@ on:
         description: 'Purchase requirement'
         required: true
         default: 'IN_APP_PURCHASE'
+      deep_link:
+        description: 'Deep link that opens the app (for example stemstudio://holiday)'
+        required: false
+        default: ''
       publish_start:
         description: 'Publish start (ISO 8601 UTC; blank uses now+5m)'
         required: false
@@ -125,6 +129,7 @@ jobs:
           PRIORITY: ${{ inputs.priority }}
           PURPOSE: ${{ inputs.purpose }}
           PURCHASE_REQUIREMENT: ${{ inputs.purchase_requirement }}
+          DEEP_LINK: ${{ inputs.deep_link }}
           PUBLISH_START: ${{ inputs.publish_start }}
           EVENT_START: ${{ inputs.event_start }}
           EVENT_END: ${{ inputs.event_end }}
@@ -146,6 +151,7 @@ jobs:
             --purchase-requirement "$PURCHASE_REQUIREMENT"
             --event-end "$EVENT_END"
           )
+          if [ -n "$DEEP_LINK" ]; then args+=(--deep-link "$DEEP_LINK"); fi
           if [ -n "$PUBLISH_START" ]; then args+=(--publish-start "$PUBLISH_START"); fi
           if [ -n "$EVENT_START" ]; then args+=(--event-start "$EVENT_START"); fi
           if [ "$UPDATE_SCHEDULE" = "true" ]; then args+=(--update-schedule); fi

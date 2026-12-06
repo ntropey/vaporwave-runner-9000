@@ -183,6 +183,7 @@ def main() -> int:
     parser.add_argument("--priority", default="HIGH")
     parser.add_argument("--purpose", default="ATTRACT_NEW_USERS")
     parser.add_argument("--purchase-requirement", default="IN_APP_PURCHASE")
+    parser.add_argument("--deep-link", default="")
     parser.add_argument("--publish-start", default="")
     parser.add_argument("--event-start", default="")
     parser.add_argument("--event-end", default="2027-01-02T07:59:00Z")
@@ -228,9 +229,10 @@ def main() -> int:
     if existing:
         print("[asc] target event already exists")
         print_event_details(session, existing)
+        patch_attrs: dict = {}
         if args.update_schedule:
             territories = all_territory_ids(session)
-            schedule = [
+            patch_attrs["territorySchedules"] = [
                 {
                     "territories": territories,
                     "publishStart": publish_start,
@@ -242,20 +244,25 @@ def main() -> int:
                 f"[asc] updating schedule publishStart={publish_start} "
                 f"eventStart={event_start} eventEnd={args.event_end}"
             )
-            if not args.dry_run:
-                req(
-                    session,
-                    "PATCH",
-                    f"/v1/appEvents/{existing['id']}",
-                    json={
-                        "data": {
-                            "type": "appEvents",
-                            "id": existing["id"],
-                            "attributes": {"territorySchedules": schedule},
-                        }
-                    },
-                )
-                print("[asc] schedule updated")
+        if args.deep_link:
+            patch_attrs["deepLink"] = args.deep_link
+            print(f"[asc] updating deepLink={args.deep_link}")
+        if args.dry_run:
+            print(f"[asc] DRY RUN event patch: {sorted(patch_attrs)}")
+        elif patch_attrs:
+            req(
+                session,
+                "PATCH",
+                f"/v1/appEvents/{existing['id']}",
+                json={
+                    "data": {
+                        "type": "appEvents",
+                        "id": existing["id"],
+                        "attributes": patch_attrs,
+                    }
+                },
+            )
+            print("[asc] event updated")
     else:
         territories = all_territory_ids(session)
         print(f"[asc] territories={len(territories)}")
@@ -276,6 +283,8 @@ def main() -> int:
                 }
             ],
         }
+        if args.deep_link:
+            attributes["deepLink"] = args.deep_link
         print(
             f"[asc] schedule publishStart={publish_start} "
             f"eventStart={event_start} eventEnd={args.event_end}"
