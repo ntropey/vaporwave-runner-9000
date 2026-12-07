@@ -190,6 +190,11 @@ def main() -> int:
     parser.add_argument("--card-path", default="")
     parser.add_argument("--details-path", default="")
     parser.add_argument("--update-schedule", action="store_true")
+    parser.add_argument(
+        "--delete",
+        action="store_true",
+        help="delete the event matching --reference-name instead of creating it",
+    )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -225,6 +230,18 @@ def main() -> int:
         )
 
     existing = find_event(session, app_id, args.reference_name)
+    if args.delete:
+        if not existing:
+            print(f"[asc] no event named {args.reference_name!r} to delete")
+            return 0
+        event_id = existing["id"]
+        state = existing.get("attributes", {}).get("eventState")
+        if args.dry_run:
+            print(f"[asc] DRY RUN: would delete appEvent {event_id} (state={state})")
+            return 0
+        req(session, "DELETE", f"/v1/appEvents/{event_id}")
+        print(f"[asc] deleted appEvent {event_id} (was {state})")
+        return 0
     event = existing
     if existing:
         print("[asc] target event already exists")

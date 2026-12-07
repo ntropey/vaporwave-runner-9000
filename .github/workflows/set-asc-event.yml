@@ -79,6 +79,10 @@ on:
         description: 'Patch an existing event schedule'
         type: boolean
         default: false
+      delete_event:
+        description: 'Delete the event matching reference_name'
+        type: boolean
+        default: false
       dry_run:
         description: 'Inspect only'
         type: boolean
@@ -134,6 +138,7 @@ jobs:
           EVENT_START: ${{ inputs.event_start }}
           EVENT_END: ${{ inputs.event_end }}
           UPDATE_SCHEDULE: ${{ inputs.update_schedule }}
+          DELETE_EVENT: ${{ inputs.delete_event }}
           CARD_PATH: ${{ inputs.card_path }}
           DETAILS_PATH: ${{ inputs.details_path }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -155,6 +160,7 @@ jobs:
           if [ -n "$PUBLISH_START" ]; then args+=(--publish-start "$PUBLISH_START"); fi
           if [ -n "$EVENT_START" ]; then args+=(--event-start "$EVENT_START"); fi
           if [ "$UPDATE_SCHEDULE" = "true" ]; then args+=(--update-schedule); fi
+          if [ "$DELETE_EVENT" = "true" ]; then args+=(--delete); fi
           if [ -n "$CARD_PATH" ]; then args+=(--card-path "app_assets/$CARD_PATH"); fi
           if [ -n "$DETAILS_PATH" ]; then args+=(--details-path "app_assets/$DETAILS_PATH"); fi
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
