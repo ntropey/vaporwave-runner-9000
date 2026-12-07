@@ -161,27 +161,35 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ "$TARGET_APP" = "stem-studio" ] && [ -n "$STEM_KEYSTORE_BASE64" ] && [ -n "$STEM_KEYSTORE_PASSWORD" ]; then
-            echo -n "$STEM_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
-            echo "keystore_mode=stem" >> "$GITHUB_OUTPUT"
-            echo "Restored STEM_STUDIO_ANDROID_KEYSTORE_BASE64."
-          elif [ "$TARGET_APP" = "dolce-colore" ] && [ -n "$DOLCE_KEYSTORE_BASE64" ] && [ -n "$DOLCE_KEYSTORE_PASSWORD" ]; then
-            echo -n "$DOLCE_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
-            echo "keystore_mode=dolce" >> "$GITHUB_OUTPUT"
-            echo "Restored DOLCE_COLORE_ANDROID_KEYSTORE_BASE64."
-          else
-            if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-              echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
-              exit 1
-            fi
-            if [ "$TARGET_APP" = "stem-studio" ] || [ "$TARGET_APP" = "dolce-colore" ]; then
-              echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
-            else
+          case "$TARGET_APP" in
+            "stem-studio")
+              if [ -z "$STEM_KEYSTORE_BASE64" ] || [ -z "$STEM_KEYSTORE_PASSWORD" ]; then
+                echo "::error::Missing STEM_STUDIO_ANDROID_KEYSTORE_BASE64 or STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD secrets. Refusing to fall back to the default keystore."
+                exit 1
+              fi
+              echo -n "$STEM_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
+              echo "keystore_mode=stem" >> "$GITHUB_OUTPUT"
+              echo "Restored STEM_STUDIO_ANDROID_KEYSTORE_BASE64."
+              ;;
+            "dolce-colore")
+              if [ -z "$DOLCE_KEYSTORE_BASE64" ] || [ -z "$DOLCE_KEYSTORE_PASSWORD" ]; then
+                echo "::error::Missing DOLCE_COLORE_ANDROID_KEYSTORE_BASE64 or DOLCE_COLORE_ANDROID_KEYSTORE_PASSWORD secrets. Refusing to fall back to the default keystore."
+                exit 1
+              fi
+              echo -n "$DOLCE_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
+              echo "keystore_mode=dolce" >> "$GITHUB_OUTPUT"
+              echo "Restored DOLCE_COLORE_ANDROID_KEYSTORE_BASE64."
+              ;;
+            *)
+              if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+                echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
+                exit 1
+              fi
               echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.keystore"
-            fi
-            echo "keystore_mode=default" >> "$GITHUB_OUTPUT"
-            echo "Restored ANDROID_KEYSTORE_BASE64."
-          fi
+              echo "keystore_mode=default" >> "$GITHUB_OUTPUT"
+              echo "Restored ANDROID_KEYSTORE_BASE64."
+              ;;
+          esac
 
       - name: Build signed release bundle (LogicSim)
         if: inputs.target_app == 'logisim-lite'
@@ -229,9 +237,18 @@ jobs:
       - name: Verify signature
         env:
           AAB: ${{ steps.config.outputs.aab_path }}
+          TARGET_APP: ${{ inputs.target_app }}
         run: |
           jarsigner -verify "$AAB" | head -1
-          keytool -printcert -jarfile "$AAB" | grep SHA256
+          CERT_INFO=$(keytool -printcert -jarfile "$AAB")
+          echo "$CERT_INFO" | grep -E "SHA1:|SHA256:"
+          if [ "$TARGET_APP" = "stem-studio" ]; then
+            EXPECTED_SHA1="E9:1A:9B:65:F5:FB:D2:AA:DA:CA:70:98:91:69:C3:7A:08:8B:1C:F3"
+            if ! echo "$CERT_INFO" | grep -q "SHA1: ${EXPECTED_SHA1}"; then
+              echo "::error::Stem Studio AAB signed with unexpected certificate (expected SHA1: ${EXPECTED_SHA1})."
+              exit 1
+            fi
+          fi
 
       - name: Upload AAB to Private Vault
         env:

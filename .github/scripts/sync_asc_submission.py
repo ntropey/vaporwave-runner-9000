@@ -481,7 +481,13 @@ def cancel_submission(session: requests.Session, sub_id: str, initial_state: str
             },
         )
     for attempt in range(30):
-        cur = req(session, "GET", f"/v1/reviewSubmissions/{sub_id}")["data"]
+        try:
+            cur = req(session, "GET", f"/v1/reviewSubmissions/{sub_id}")["data"]
+        except AscError as exc:
+            if "HTTP 404" in str(exc):
+                print(f"[asc]   reviewSubmission {sub_id} removed (HTTP 404) after cancellation")
+                return
+            raise
         state = cur.get("attributes", {}).get("state")
         if attempt == 0 or state in {"COMPLETE", "CANCELED"} or attempt % 4 == 0:
             print(f"[asc]   reviewSubmission {sub_id} state -> {state}")
