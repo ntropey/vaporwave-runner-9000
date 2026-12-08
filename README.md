@@ -16,6 +16,7 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
 - **ASC Metadata (`set-asc-metadata.yml`):** Applies the app name/subtitle and version keywords/promotional text/What's New directly through the App Store Connect API, with a dry-run mode and character-limit validation.
 - **ASC Event (`set-asc-event.yml`):** Creates or updates an in-app event, uploads the 16:9 card and 9:16 details images, and can attach the event to the version review submission.
 - **ASC IAP Price (`set-asc-iap-price.yml`):** Schedules a temporary sale price and the regular price that follows it for an in-app purchase.
+- **ASC Fleet Snapshot (`check-asc-fleet.yml`):** Queries App Store Connect silently and uploads `asc-fleet-status.json` to private vault release `asc-fleet-status` in `ntropey/revisited-builds-private` (zero app data in public logs).
 - **Vault Check & Artifact Purge (`purge-artifacts.yml`):** Verifies `GH_PAT` write access to `ntropey/revisited-builds-private` and purges stray public Actions artifacts (nightly schedule or manual `dry_run` / `delete_all` dispatch).
 
 ## Usage

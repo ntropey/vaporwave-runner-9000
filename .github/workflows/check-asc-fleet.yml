@@ -1,0 +1,56 @@
+name: Vaporwave Runner 9000 - Snapshot ASC Fleet Status
+
+on:
+  workflow_dispatch:
+
+jobs:
+  snapshot-asc:
+    name: Snapshot ASC Fleet to Private Vault
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: python -m pip install --quiet pyjwt cryptography
+
+      - name: Query App Store Connect silently
+        env:
+          KEY_BASE64: ${{ secrets.KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          OUTPUT_PATH: ${{ runner.temp }}/asc-fleet-status.json
+        run: |
+          set -euo pipefail
+          echo -n "$KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          chmod 600 "$ASC_KEY_PATH"
+          python .github/scripts/check_asc_fleet.py
+
+      - name: Upload snapshot to Private Vault
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          STAGE: ${{ runner.temp }}/asc-fleet-status.json
+          TAG: asc-fleet-status
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          NOTES="ASC fleet status snapshot — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "$STAGE"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "$STAGE"
+          fi
+          echo "Uploaded ASC snapshot to private vault release: $TAG"
+
+      - name: Clean up temp files
+        if: always()
+        run: |
+          rm -f "${{ runner.temp }}/AuthKey.p8" "${{ runner.temp }}/asc-fleet-status.json"
