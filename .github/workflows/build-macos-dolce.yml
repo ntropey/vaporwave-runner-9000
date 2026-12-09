@@ -15,6 +15,16 @@ on:
         options:
           - 'standard'
           - 'pro'
+      runner:
+        description: 'Runner label (macos-latest = GitHub-hosted; dolce-macos = self-hosted Apple Silicon Mac)'
+        required: true
+        type: choice
+        default: 'macos-latest'
+        options:
+          - 'macos-latest'
+          - 'macos-15'
+          - 'macos-14'
+          - 'dolce-macos'
       version:
         description: 'Override app version (optional; must match a released tag)'
         required: false
@@ -30,6 +40,11 @@ on:
         required: false
         type: string
         default: 'standard'
+      runner:
+        description: 'Runner label (macos-latest or dolce-macos)'
+        required: false
+        type: string
+        default: 'macos-latest'
       version:
         description: 'Override app version (optional)'
         required: false
@@ -39,13 +54,24 @@ on:
 jobs:
   build-dmg:
     name: Build & Sign macOS DMG (${{ inputs.edition }})
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     steps:
+      - name: Runner info
+        run: |
+          echo "Requested runner label: ${{ inputs.runner }}"
+          uname -a
+          sw_vers
+          uname -m
+
       - name: Select Newest Xcode
         run: |
           newest="$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)"
-          sudo xcode-select -s "$newest"
+          if sudo -n true 2>/dev/null; then
+            sudo xcode-select -s "$newest"
+          else
+            echo "No passwordless sudo; keeping current Xcode: $(xcode-select -p)"
+          fi
           xcodebuild -version
 
       - name: Set up Node.js
@@ -65,6 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "Cloning ntropey/dolce-colore (branch: ${BRANCH})..."
+          rm -rf app_src
           git clone --depth 1 --branch "$BRANCH" \
             "https://x-access-token:${GH_PAT}@github.com/ntropey/dolce-colore.git" app_src
 
