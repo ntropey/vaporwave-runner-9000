@@ -24,6 +24,38 @@ fleet runs is **~2.5 minutes**.
 Artifacts go to the private vault (`ntropey/revisited-builds-private`) and iOS goes straight to
 App Store Connect. Public repos get free standard runners; private repos consume Actions minutes.
 
+## Optional self-hosted macOS runner
+
+GitHub-hosted `macos-latest` arm64 capacity occasionally queues or fails with
+`The job was not acquired by Runner of type hosted`. If that blocks a release, attach an
+Apple Silicon Mac instead of waiting:
+
+1. On the Mac, install the GitHub CLI and authenticate as an account that can administer
+   `ntropey/vaporwave-runner-9000`:
+
+   ```sh
+   brew install gh
+   gh auth login
+   ```
+
+2. From this repository, run:
+
+   ```sh
+   ./scripts/setup-macos-runner.sh
+   ```
+
+   The script downloads the current `actions-runner-osx-arm64` release, registers the Mac
+   with the custom label `dolce-macos`, and installs it as a launchd service. Xcode must be
+   installed and selected (`sudo xcode-select -s /Applications/Xcode.app`).
+
+3. Dispatch `build-macos-dolce.yml` with `runner: dolce-macos`. The default remains
+   `macos-latest`, so nothing changes unless you opt in.
+
+The runner service survives reboots and runs as the logged-in user. Keep it on a private,
+trusted Mac: do not run fork pull requests on a self-hosted runner. This repository only runs
+`workflow_dispatch` builds, which is the safer pattern.
+
+
 ## Cost sketch
 
 - Linux 1×, Windows 2×, macOS 10× the per-minute rate.
