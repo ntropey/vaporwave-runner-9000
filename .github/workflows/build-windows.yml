@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       target_app:
-        description: 'Fleet App to Build'
+        description: 'Fleet App to Build (Dolce Colore: pick dolce-colore-lite for the Free base app; dolce-colore-pro is legacy-only)'
         required: true
         type: choice
         default: 'logisim-lite'
@@ -31,7 +31,7 @@ on:
   workflow_call:
     inputs:
       target_app:
-        description: 'Fleet App to Build'
+        description: 'Fleet App to Build (Dolce Colore: use dolce-colore-lite for the Free base app)'
         required: true
         type: string
       branch:
@@ -115,6 +115,11 @@ jobs:
           APP="${{ inputs.target_app }}"
           echo "Target App: $APP"
 
+          EXPECTED_IDENTITY=""
+          EXPECTED_DISPLAY=""
+          EXPECTED_EXE=""
+          STORE_LISTING=""
+
           case "$APP" in
             "logisim-lite")
               REPO="ntropey/logisim_revisited"
@@ -139,12 +144,20 @@ jobs:
               BUILD_TYPE="dolce-colore"
               EDITION="standard"
               OUT_DIR="dist-installer"
+              EXPECTED_IDENTITY="31647Ntropey.DolceColore-AIPhotoColorizer"
+              EXPECTED_DISPLAY="Dolce Colore - Photo Colorizer"
+              EXPECTED_EXE="DolceColore.exe"
+              STORE_LISTING="9P0WL34KS498 (Dolce Colore - Photo Colorizer, Free base app)"
               ;;
             "dolce-colore-pro")
               REPO="ntropey/dolce-colore"
               BUILD_TYPE="dolce-colore"
               EDITION="pro"
               OUT_DIR="dist-installer"
+              EXPECTED_IDENTITY="31647Ntropey.DolceColore-PhotoColorizerProEdition"
+              EXPECTED_DISPLAY="Dolce Colore - Colorizer Pro Edition"
+              EXPECTED_EXE="DolceColorePro.exe"
+              STORE_LISTING="9NWKDZC9VMCN (legacy hidden Pro listing, maintenance only)"
               ;;
             *)
               echo "Unknown target_app: $APP" >&2
@@ -157,6 +170,10 @@ jobs:
             echo "build_type=$BUILD_TYPE"
             echo "edition=$EDITION"
             echo "out_dir=$OUT_DIR"
+            echo "expected_identity=$EXPECTED_IDENTITY"
+            echo "expected_display=$EXPECTED_DISPLAY"
+            echo "expected_exe=$EXPECTED_EXE"
+            echo "store_listing=$STORE_LISTING"
           } >> "$GITHUB_OUTPUT"
 
       - name: Clone Target Repository
@@ -437,6 +454,11 @@ jobs:
         env:
           OUT_DIR: ${{ steps.config.outputs.out_dir }}
           PORTABLE_ZIP: ${{ inputs.portable_zip }}
+          TARGET_APP: ${{ inputs.target_app }}
+          EXPECTED_IDENTITY: ${{ steps.config.outputs.expected_identity }}
+          EXPECTED_DISPLAY: ${{ steps.config.outputs.expected_display }}
+          EXPECTED_EXE: ${{ steps.config.outputs.expected_exe }}
+          STORE_LISTING: ${{ steps.config.outputs.store_listing }}
         run: |
           set -euo pipefail
           mkdir -p output_artifacts
@@ -451,7 +473,7 @@ jobs:
           fi
 
           python - <<'PY'
-          import io, re, zipfile
+          import io, os, re, zipfile
           import xml.etree.ElementTree as ET
           from pathlib import Path
 
@@ -466,6 +488,11 @@ jobs:
 
           EXPECTED_PUBLISHER = "CN=C9908FB9-1C87-403F-9B69-13436E7C1AAF"
           EXPECTED_PUB_DISPLAY = "Revisited Labs"
+          EXPECTED_IDENTITY = os.environ.get("EXPECTED_IDENTITY", "").strip()
+          EXPECTED_DISPLAY = os.environ.get("EXPECTED_DISPLAY", "").strip()
+          EXPECTED_EXE = os.environ.get("EXPECTED_EXE", "").strip()
+          STORE_LISTING = os.environ.get("STORE_LISTING", "").strip()
+          TARGET_APP = os.environ.get("TARGET_APP", "").strip()
           MIN_BYTES = 5 * 1024 * 1024
 
           NS = {"m": "http://schemas.microsoft.com/appx/manifest/foundation/windows10"}
@@ -494,7 +521,8 @@ jobs:
                   f"  Identity/@ProcessorArchitecture= {arch}\n"
                   f"  Properties/DisplayName         = {display_name}\n"
                   f"  Properties/PublisherDisplayName= {pub_display}\n"
-                  f"  Application/@Executable        = {executable}"
+                  f"  Application/@Executable        = {executable}\n"
+                  f"  Target Store listing           = {STORE_LISTING or 'n/a'}"
               )
 
               if publisher != EXPECTED_PUBLISHER:
@@ -503,6 +531,27 @@ jobs:
                   raise SystemExit(f"ERROR: PublisherDisplayName mismatch in {label}: {pub_display!r} != {EXPECTED_PUB_DISPLAY!r}")
               if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version):
                   raise SystemExit(f"ERROR: Version must be 4-part N.N.N.N in {label}: {version!r}")
+
+              # Guard the exact failure Partner Center reports when the wrong edition is
+              # uploaded to a listing: package identity / display name are per-listing.
+              if EXPECTED_IDENTITY and name != EXPECTED_IDENTITY:
+                  raise SystemExit(
+                      f"ERROR: Identity mismatch in {label}: built package is {name!r}, "
+                      f"but target_app expects {EXPECTED_IDENTITY!r} for {STORE_LISTING or 'this listing'}. "
+                      "Build the matching target_app (dolce-colore vs dolce-colore-pro) and upload "
+                      "the Standard bundle to the Free base app listing; the Pro bundle is only for "
+                      "the hidden legacy Pro listing."
+                  )
+              if EXPECTED_DISPLAY and display_name != EXPECTED_DISPLAY:
+                  raise SystemExit(
+                      f"ERROR: DisplayName mismatch in {label}: {display_name!r} != {EXPECTED_DISPLAY!r} "
+                      f"for {STORE_LISTING or 'this listing'}."
+                  )
+              if EXPECTED_EXE and executable != EXPECTED_EXE:
+                  raise SystemExit(
+                      f"ERROR: Executable mismatch in {label}: {executable!r} != {EXPECTED_EXE!r} "
+                      f"for {STORE_LISTING or 'this listing'}."
+                  )
 
           for path in msix_files + bundle_files:
               size = path.stat().st_size
@@ -522,6 +571,24 @@ jobs:
                   for inner_name in nested_msix:
                       with zipfile.ZipFile(io.BytesIO(bz.read(inner_name)), "r") as iz:
                           verify_manifest(f"{bundle.name}!{inner_name}", iz.read("AppxManifest.xml"))
+
+          artifact_names = sorted(
+              p.name for p in out.iterdir() if p.is_file() and p.name != "SUBMISSION.txt"
+          )
+          submission = out / "SUBMISSION.txt"
+          submission.write_text(
+              "Vaporwave Runner 9000 Windows package\n"
+              f"target_app: {TARGET_APP or 'n/a'}\n"
+              f"store_listing: {STORE_LISTING or 'n/a'}\n"
+              f"expected_identity: {EXPECTED_IDENTITY or 'n/a'}\n"
+              f"expected_display: {EXPECTED_DISPLAY or 'n/a'}\n"
+              f"expected_executable: {EXPECTED_EXE or 'n/a'}\n"
+              "\n"
+              "Artifacts in this release:\n"
+              + "".join(f"- {name}\n" for name in artifact_names),
+              encoding="utf-8",
+          )
+          print(f"Wrote {submission}")
 
           print("ALL MSIX / MSIXBUNDLE MANIFEST CHECKS PASSED.")
           PY
