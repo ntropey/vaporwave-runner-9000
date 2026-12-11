@@ -229,7 +229,7 @@ jobs:
 
             "stem-studio")
               python -m pip install --upgrade pip
-              pip install -e ".[directml,desktop]" pyinstaller pillow websockets
+              pip install -e ".[directml,desktop,windows-store]" pyinstaller pillow websockets
               (cd frontend && (npm ci || npm install))
 
               if [ ! -f msix_build/AppxManifest.xml ]; then
