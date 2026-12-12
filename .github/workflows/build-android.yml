@@ -17,7 +17,7 @@ on:
         required: true
         default: 'main'
       version_code:
-        description: 'Override Android versionCode (optional; must be higher than the last Play upload)'
+        description: 'Override Android versionCode (optional; when blank, a monotonic code is derived from the workflow run number)'
         required: false
         default: ''
       version_name:
@@ -91,9 +91,11 @@ jobs:
           VERSION_NAME: ${{ inputs.version_name }}
         run: |
           cd "app_src/$ANDROID_DIR/app"
-          if [ -n "$VERSION_CODE" ]; then
-            sed -i "s/versionCode [0-9]*/versionCode ${VERSION_CODE}/" build.gradle
+          if [ -z "$VERSION_CODE" ]; then
+            VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+            echo "No version_code supplied; using monotonic versionCode ${VERSION_CODE} derived from run number ${GITHUB_RUN_NUMBER}."
           fi
+          sed -i "s/versionCode [0-9]*/versionCode ${VERSION_CODE}/" build.gradle
           if [ -n "$VERSION_NAME" ]; then
             sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" build.gradle
           fi
