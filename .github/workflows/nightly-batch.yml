@@ -21,8 +21,6 @@ jobs:
         include:
           - app: 'logisim-lite'
             build_num: '3'
-          - app: 'logisim-pro'
-            build_num: '7'
     uses: ./.github/workflows/build-ios.yml
     with:
       target_app: ${{ matrix.app }}
