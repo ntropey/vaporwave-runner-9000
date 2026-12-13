@@ -29,6 +29,14 @@ on:
         description: 'Override iOS Marketing Version (optional)'
         required: false
         default: ''
+      signing_mode:
+        description: 'manual = pass the profile on the xcodebuild command line. project = use the app project signing settings (needed when SPM packages reject provisioning profiles).'
+        required: false
+        type: choice
+        default: 'manual'
+        options:
+          - 'manual'
+          - 'project'
   workflow_call:
     inputs:
       target_app:
@@ -50,6 +58,11 @@ on:
         required: false
         type: string
         default: ''
+      signing_mode:
+        description: 'manual or project (project = trust the app project signing)'
+        required: false
+        type: string
+        default: 'manual'
 
 jobs:
   build-and-release:
@@ -362,15 +375,23 @@ jobs:
           fi
           echo "Building with: $BUILD_FLAG in $(pwd)"
 
+          # Command-line build settings apply to EVERY target in the build graph, including SPM
+          # package targets, which are static libraries and cannot carry a provisioning profile.
+          # "project" mode therefore leaves signing to the app target's own Release settings.
+          SIGN_ARGS=()
+          if [ "${{ inputs.signing_mode || 'manual' }}" = "manual" ]; then
+            SIGN_ARGS=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY" PROVISIONING_PROFILE_SPECIFIER="$profile_name")
+          else
+            echo "Signing mode: project (settings come from the app target, not the command line)"
+          fi
+
           xcodebuild $BUILD_FLAG \
             -scheme App \
             -configuration Release \
             -archivePath $RUNNER_TEMP/App.xcarchive \
             archive \
             DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY" \
-            PROVISIONING_PROFILE_SPECIFIER="$profile_name"
+            "${SIGN_ARGS[@]}"
 
           xcodebuild -exportArchive \
             -archivePath $RUNNER_TEMP/App.xcarchive \
