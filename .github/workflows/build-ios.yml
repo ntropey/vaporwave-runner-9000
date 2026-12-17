@@ -380,7 +380,7 @@ jobs:
           # "project" mode therefore leaves ALL signing settings to the app target's own Release
           # config. The arg list is built as an array so an empty expansion can never emit "".
           CMD=(xcodebuild $BUILD_FLAG -scheme App -configuration Release -archivePath "$RUNNER_TEMP/App.xcarchive" archive)
-          if [ "${{ inputs.signing_mode || 'project' }}" = "project" ]; then
+          if [ "${{ inputs.signing_mode || 'project' }}" = "manual" ]; then
             CMD+=(DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY" PROVISIONING_PROFILE_SPECIFIER="$profile_name")
           else
             echo "Signing mode: project (all signing settings come from the app target)"
