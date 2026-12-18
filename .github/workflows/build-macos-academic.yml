@@ -174,10 +174,26 @@ jobs:
             exit 1
           fi
 
-      - name: Upload macOS DMG artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: LogicSimAcademic-v${{ inputs.version }}-macos-dmg
-          path: app_src/packages/app/dist-installer/*.dmg
-          retention-days: 30
-          if-no-files-found: error
+      - name: Upload macOS DMG to Private Vault
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ntropey/logisim_revisited
+          BRANCH: ${{ inputs.branch }}
+          TAG: logisim-${{ inputs.edition }}-macos
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          shopt -s nullglob
+          FILES=(app_src/packages/app/dist-installer/*.dmg)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No DMG files found" >&2
+            exit 1
+          fi
+          NOTES="Built from \`${REPO}\` (\`${BRANCH}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "${FILES[@]}"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "${FILES[@]}"
+          fi
+          echo "Uploaded build asset(s) to private vault release: $TAG"

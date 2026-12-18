@@ -29,6 +29,14 @@ on:
         description: 'Override iOS Marketing Version (optional)'
         required: false
         default: ''
+      signing_mode:
+        description: 'manual = pass the profile on the xcodebuild command line. project = use the app project signing settings (needed when SPM packages reject provisioning profiles).'
+        required: false
+        type: choice
+        default: 'manual'
+        options:
+          - 'manual'
+          - 'project'
   workflow_call:
     inputs:
       target_app:
@@ -50,6 +58,11 @@ on:
         required: false
         type: string
         default: ''
+      signing_mode:
+        description: 'manual or project (project = trust the app project signing)'
+        required: false
+        type: string
+        default: 'manual'
 
 jobs:
   build-and-release:
@@ -90,9 +103,9 @@ jobs:
           case "$APP" in
             "logisim-lite")
               REPO="ntropey/logisim_revisited"
-              BUNDLE_ID="com.revisitedlabs.logisimlite"
+              BUNDLE_ID="com.revisitedlabs.logisim"
               WORKSPACE_PATH="packages/app/ios/App/App.xcodeproj"
-              PROV_SECRET="${{ secrets.PROV_LOGISIM_LITE }}"
+              PROV_SECRET="${{ secrets.PROV_LOGISIM }}"
               BUILD_TYPE="pnpm-logisim-lite"
               ;;
             "hodoku_revisited")
@@ -179,11 +192,9 @@ jobs:
           case "$BUILD_TYPE" in
             "pnpm-logisim-lite")
               BUILD_NUM="${BUILD_NUMBER:-3}"
-              sed -i '' 's/com\.revisitedlabs\.logisim/com.revisitedlabs.logisimlite/g' packages/app/capacitor.config.ts
-              sed -i '' 's/Logisim Revisited/Logisim Lab Lite/g' packages/app/capacitor.config.ts
-              sed -i '' 's/com\.revisitedlabs\.logisim/com.revisitedlabs.logisimlite/g' packages/app/ios/App/App.xcodeproj/project.pbxproj
+              sed -i '' 's/Logisim Revisited/LogicSim/g' packages/app/capacitor.config.ts
               sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = ${BUILD_NUM};/g" packages/app/ios/App/App.xcodeproj/project.pbxproj
-              /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Logisim Lab Lite" packages/app/ios/App/App/Info.plist || true
+              /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName LogicSim" packages/app/ios/App/App/Info.plist || true
 
               ICON_SRC="packages/app/store-assets/icons/lite/ios/AppIcon-1024x1024.png"
               ICON_DIR="packages/app/ios/App/App/Assets.xcassets/AppIcon.appiconset"
@@ -259,9 +270,16 @@ jobs:
               if [ -n "$BUILD_NUMBER" ]; then
                 sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" ios/App/App.xcodeproj/project.pbxproj
               fi
-              mkdir -p weights
-              echo "Downloading DDColor tiny FP16 ONNX model..."
-              curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o weights/ddcolor-tiny-mobile.onnx
+              mkdir -p models weights
+              echo "Downloading DDColor tiny FP16 source model..."
+              curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o models/ddcolor-tiny-fp16.onnx
+              python3 -m venv "$RUNNER_TEMP/ddcolor-venv"
+              "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnx numpy
+              "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnxruntime || true
+              echo "Rewriting the DDColor graph to float32 compute..."
+              "$RUNNER_TEMP/ddcolor-venv/bin/python" tools/export_mobile_ddcolor.py \
+                --input models/ddcolor-tiny-fp16.onnx \
+                --output weights/ddcolor-tiny-mobile.onnx
               ls -lh weights/ddcolor-tiny-mobile.onnx
               cd frontend
               npm ci || npm install
@@ -357,15 +375,18 @@ jobs:
           fi
           echo "Building with: $BUILD_FLAG in $(pwd)"
 
-          xcodebuild $BUILD_FLAG \
-            -scheme App \
-            -configuration Release \
-            -archivePath $RUNNER_TEMP/App.xcarchive \
-            archive \
-            DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY" \
-            PROVISIONING_PROFILE_SPECIFIER="$profile_name"
+          # Command-line build settings apply to EVERY target in the build graph, including SPM
+          # package targets, which are static libraries and cannot carry a provisioning profile.
+          # "project" mode therefore leaves ALL signing settings to the app target's own Release
+          # config. The arg list is built as an array so an empty expansion can never emit "".
+          CMD=(xcodebuild $BUILD_FLAG -scheme App -configuration Release -archivePath "$RUNNER_TEMP/App.xcarchive" archive)
+          if [ "${{ inputs.signing_mode || 'manual' }}" = "manual" ]; then
+            CMD+=(DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY" PROVISIONING_PROFILE_SPECIFIER="$profile_name")
+          else
+            echo "Signing mode: project (all signing settings come from the app target)"
+          fi
+
+          "${CMD[@]}"
 
           xcodebuild -exportArchive \
             -archivePath $RUNNER_TEMP/App.xcarchive \

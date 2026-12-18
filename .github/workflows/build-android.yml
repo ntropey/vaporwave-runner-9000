@@ -1,0 +1,275 @@
+name: Vaporwave Runner 9000 - Android AAB Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_app:
+        description: 'Fleet App to Build'
+        required: true
+        type: choice
+        default: 'logisim-lite'
+        options:
+          - 'logisim-lite'
+          - 'stem-studio'
+          - 'dolce-colore'
+      branch:
+        description: 'Git branch of target repository'
+        required: true
+        default: 'main'
+      version_code:
+        description: 'Override Android versionCode (optional; when blank, a monotonic code is derived from the workflow run number)'
+        required: false
+        default: ''
+      version_name:
+        description: 'Override Android versionName (optional)'
+        required: false
+        default: ''
+
+jobs:
+  build-aab:
+    name: Build & Sign Android AAB (${{ inputs.target_app }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Resolve Target App Configuration
+        id: config
+        run: |
+          APP="${{ inputs.target_app }}"
+          case "$APP" in
+            "logisim-lite")
+              echo "repo=ntropey/logisim_revisited" >> "$GITHUB_OUTPUT"
+              echo "android_dir=packages/app/android" >> "$GITHUB_OUTPUT"
+              echo "aab_path=app_src/packages/app/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=logisim-android-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            "stem-studio")
+              echo "repo=ntropey/stem-studio" >> "$GITHUB_OUTPUT"
+              echo "android_dir=android" >> "$GITHUB_OUTPUT"
+              echo "aab_path=app_src/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=stem-studio-android-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            "dolce-colore")
+              echo "repo=ntropey/dolce-colore" >> "$GITHUB_OUTPUT"
+              echo "android_dir=android" >> "$GITHUB_OUTPUT"
+              echo "aab_path=app_src/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=dolce-colore-android-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unknown target_app: $APP" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        if: inputs.target_app == 'logisim-lite'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Clone app repository
+        env:
+          REPO: ${{ steps.config.outputs.repo }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${{ secrets.GH_PAT }}@github.com/$REPO.git" app_src
+
+      - name: Apply version overrides
+        env:
+          ANDROID_DIR: ${{ steps.config.outputs.android_dir }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          cd "app_src/$ANDROID_DIR/app"
+          if [ -z "$VERSION_CODE" ]; then
+            VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+            echo "No version_code supplied; using monotonic versionCode ${VERSION_CODE} derived from run number ${GITHUB_RUN_NUMBER}."
+          fi
+          sed -i "s/versionCode [0-9]*/versionCode ${VERSION_CODE}/" build.gradle
+          if [ -n "$VERSION_NAME" ]; then
+            sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" build.gradle
+          fi
+          grep -n "versionCode\|versionName" build.gradle
+
+      - name: Download On-Device Model Weights (Stem Studio)
+        if: inputs.target_app == 'stem-studio'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          mkdir -p app_src/weights
+          gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D app_src/weights -R ntropey/stem-studio
+          ls -lh app_src/weights/htdemucs_fp16weights_pruned.onnx
+
+      - name: Prepare On-Device Model Weights (Dolce Colore)
+        if: inputs.target_app == 'dolce-colore'
+        run: |
+          mkdir -p app_src/models app_src/weights
+          echo "Downloading DDColor tiny FP16 source model..."
+          curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o app_src/models/ddcolor-tiny-fp16.onnx
+          python3 -m venv "$RUNNER_TEMP/ddcolor-venv"
+          "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnx numpy
+          "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnxruntime || true
+          echo "Rewriting the DDColor graph to float32 compute..."
+          "$RUNNER_TEMP/ddcolor-venv/bin/python" app_src/tools/export_mobile_ddcolor.py \
+            --input app_src/models/ddcolor-tiny-fp16.onnx \
+            --output app_src/weights/ddcolor-tiny-mobile.onnx
+          ls -lh app_src/weights/ddcolor-tiny-mobile.onnx
+
+      - name: Build web assets and sync Capacitor Android (LogicSim)
+        if: inputs.target_app == 'logisim-lite'
+        run: |
+          cd app_src
+          pnpm install
+          pnpm --filter @logisim/app build
+          cd packages/app
+          npx cap sync android
+
+      - name: Build web assets and sync Capacitor Android (Stem Studio / Dolce Colore)
+        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
+        run: |
+          cd app_src/frontend
+          npm ci || npm install
+          npm run build
+          npx cap sync android
+
+      - name: Run Android Engine Unit Tests (Stem Studio / Dolce Colore)
+        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
+        run: |
+          cd app_src/android
+          chmod +x gradlew
+          ./gradlew :engine:test --no-daemon
+
+      - name: Restore upload keystore
+        id: keystore
+        env:
+          TARGET_APP: ${{ inputs.target_app }}
+          STEM_KEYSTORE_BASE64: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_BASE64 }}
+          STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
+          STEM_KEY_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEY_PASSWORD }}
+          DOLCE_KEYSTORE_BASE64: ${{ secrets.DOLCE_COLORE_ANDROID_KEYSTORE_BASE64 }}
+          DOLCE_KEYSTORE_PASSWORD: ${{ secrets.DOLCE_COLORE_ANDROID_KEYSTORE_PASSWORD }}
+          DOLCE_KEY_PASSWORD: ${{ secrets.DOLCE_COLORE_ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          case "$TARGET_APP" in
+            "stem-studio")
+              if [ -z "$STEM_KEYSTORE_BASE64" ] || [ -z "$STEM_KEYSTORE_PASSWORD" ]; then
+                echo "::error::Missing STEM_STUDIO_ANDROID_KEYSTORE_BASE64 or STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD secrets. Refusing to fall back to the default keystore."
+                exit 1
+              fi
+              echo -n "$STEM_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
+              echo "keystore_mode=stem" >> "$GITHUB_OUTPUT"
+              echo "Restored STEM_STUDIO_ANDROID_KEYSTORE_BASE64."
+              ;;
+            "dolce-colore")
+              if [ -z "$DOLCE_KEYSTORE_BASE64" ] || [ -z "$DOLCE_KEYSTORE_PASSWORD" ]; then
+                echo "::error::Missing DOLCE_COLORE_ANDROID_KEYSTORE_BASE64 or DOLCE_COLORE_ANDROID_KEYSTORE_PASSWORD secrets. Refusing to fall back to the default keystore."
+                exit 1
+              fi
+              echo -n "$DOLCE_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
+              echo "keystore_mode=dolce" >> "$GITHUB_OUTPUT"
+              echo "Restored DOLCE_COLORE_ANDROID_KEYSTORE_BASE64."
+              ;;
+            *)
+              if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+                echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
+                exit 1
+              fi
+              echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.keystore"
+              echo "keystore_mode=default" >> "$GITHUB_OUTPUT"
+              echo "Restored ANDROID_KEYSTORE_BASE64."
+              ;;
+          esac
+
+      - name: Build signed release bundle (LogicSim)
+        if: inputs.target_app == 'logisim-lite'
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/upload.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: android
+        run: |
+          cd app_src/packages/app/android
+          chmod +x gradlew
+          ./gradlew bundleRelease --no-daemon
+
+      - name: Build signed release bundle (Stem Studio / Dolce Colore)
+        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
+        env:
+          KEYSTORE_MODE: ${{ steps.keystore.outputs.keystore_mode }}
+          STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
+          STEM_KEY_ALIAS: ${{ secrets.STEM_STUDIO_ANDROID_KEY_ALIAS }}
+          STEM_KEY_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEY_PASSWORD }}
+          DOLCE_KEYSTORE_PASSWORD: ${{ secrets.DOLCE_COLORE_ANDROID_KEYSTORE_PASSWORD }}
+          DOLCE_KEY_ALIAS: ${{ secrets.DOLCE_COLORE_ANDROID_KEY_ALIAS }}
+          DOLCE_KEY_PASSWORD: ${{ secrets.DOLCE_COLORE_ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ "$KEYSTORE_MODE" = "stem" ]; then
+            export KEYSTORE_PASSWORD="$STEM_KEYSTORE_PASSWORD"
+            export KEY_ALIAS="${STEM_KEY_ALIAS:-android}"
+            export KEY_PASSWORD="${STEM_KEY_PASSWORD:-$STEM_KEYSTORE_PASSWORD}"
+          elif [ "$KEYSTORE_MODE" = "dolce" ]; then
+            export KEYSTORE_PASSWORD="$DOLCE_KEYSTORE_PASSWORD"
+            export KEY_ALIAS="${DOLCE_KEY_ALIAS:-dolce-upload}"
+            export KEY_PASSWORD="${DOLCE_KEY_PASSWORD:-$DOLCE_KEYSTORE_PASSWORD}"
+          else
+            export KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            export KEY_ALIAS="android"
+            export KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+          fi
+          export KEYSTORE_FILE="app/release.keystore"
+          cd app_src/android
+          chmod +x gradlew
+          ./gradlew :app:bundleRelease --no-daemon
+
+      - name: Verify signature
+        env:
+          AAB: ${{ steps.config.outputs.aab_path }}
+          TARGET_APP: ${{ inputs.target_app }}
+        run: |
+          jarsigner -verify "$AAB" | head -1
+          CERT_INFO=$(keytool -printcert -jarfile "$AAB")
+          echo "$CERT_INFO" | grep -E "SHA1:|SHA256:"
+          if [ "$TARGET_APP" = "stem-studio" ]; then
+            EXPECTED_SHA1="E9:1A:9B:65:F5:FB:D2:AA:DA:CA:70:98:91:69:C3:7A:08:8B:1C:F3"
+            if ! echo "$CERT_INFO" | grep -q "SHA1: ${EXPECTED_SHA1}"; then
+              echo "::error::Stem Studio AAB signed with unexpected certificate (expected SHA1: ${EXPECTED_SHA1})."
+              exit 1
+            fi
+          fi
+
+      - name: Upload AAB to Private Vault
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ${{ steps.config.outputs.repo }}
+          BRANCH: ${{ inputs.branch }}
+          AAB_PATH: ${{ steps.config.outputs.aab_path }}
+          ASSET_NAME: ${{ steps.config.outputs.artifact_name }}.aab
+          TAG: ${{ inputs.target_app }}-android
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          STAGE="${RUNNER_TEMP}/${ASSET_NAME}"
+          cp "$AAB_PATH" "$STAGE"
+          NOTES="Built from \`${REPO}\` (\`${BRANCH}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "$STAGE"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "$STAGE"
+          fi
+          echo "Uploaded build asset(s) to private vault release: $TAG"
