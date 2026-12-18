@@ -199,7 +199,10 @@ jobs:
           case "$BUILD_TYPE" in
             "logisim")
               python -m pip install --upgrade pip
-              pip install pyinstaller pywebview pillow -r packages/app/windows/requirements.txt
+              pip install pyinstaller pywebview pillow
+              if [ -f packages/app/windows/requirements.txt ]; then
+                pip install -r packages/app/windows/requirements.txt
+              fi
               pnpm install
 
               python - <<'PY'
