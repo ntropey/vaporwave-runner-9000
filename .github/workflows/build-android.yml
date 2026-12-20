@@ -11,6 +11,7 @@ on:
         options:
           - 'logisim-lite'
           - 'stem-studio'
+          - 'gatitasing'
           - 'dolce-colore'
       branch:
         description: 'Git branch of target repository'
@@ -47,6 +48,15 @@ jobs:
               echo "android_dir=android" >> "$GITHUB_OUTPUT"
               echo "aab_path=app_src/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
               echo "artifact_name=stem-studio-android-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            "gatitasing")
+              # Gatita Sing is iOS-only in v1 (see stem-studio feat/gatita-sing-v3).
+              # Registered here as a reserved target; Android port is a later phase.
+              # Pending IDs: app name reservation + Android keystore when ported.
+              echo "repo=ntropey/stem-studio" >> "$GITHUB_OUTPUT"
+              echo "android_dir=android" >> "$GITHUB_OUTPUT"
+              echo "aab_path=app_src/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=gatitasing-android-aab" >> "$GITHUB_OUTPUT"
               ;;
             "dolce-colore")
               echo "repo=ntropey/dolce-colore" >> "$GITHUB_OUTPUT"
@@ -236,7 +246,15 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:bundleRelease --no-daemon
 
+      - name: Gatita Sing Android port pending
+        if: inputs.target_app == 'gatitasing'
+        run: |
+          echo "Gatita Sing is iOS-only in v1 (feat/gatita-sing-v3 on stem-studio)."
+          echo "Android port is scheduled for a later phase; no AAB is produced for this target."
+          exit 0
+
       - name: Verify signature
+        if: inputs.target_app != 'gatitasing'
         env:
           AAB: ${{ steps.config.outputs.aab_path }}
           TARGET_APP: ${{ inputs.target_app }}
@@ -253,6 +271,7 @@ jobs:
           fi
 
       - name: Upload AAB to Private Vault
+        if: inputs.target_app != 'gatitasing'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           REPO: ${{ steps.config.outputs.repo }}

@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Submit Gatita Sing App Store Connect metadata via API (Apple ID 6849903782).
+
+Intended to run in vaporwave-runner-9000 which holds the ASC API secrets:
+  KEY_ID, ISSUER_ID, KEY_BASE64 (base64-encoded .p8)
+
+Reserved identifiers (immutable once set):
+  Apple ID / Adam ID: 6849903782
+  SKU: Revisitedlabs-stem-gatita
+  Bundle ID: com.revisitedlabs.gatitasing
+  Version: 1.0.0
+
+This upserts the app store version and en-US localization only. It does NOT
+upload a build or submit for review.
+
+Env:
+  ASC_KEY_ID        (or --key-id)
+  ASC_ISSUER_ID     (or --issuer-id)
+  ASC_KEY_PATH      (path to decoded .p8; default $RUNNER_TEMP/AuthKey_Gatita.p8)
+  APPLE_ID          (default 6849903782)
+  SKU               (default Revisitedlabs-stem-gatita)
+  BUNDLE_ID         (default com.revisitedlabs.gatitasing)
+  VERSION           (default 1.0.0)
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import jwt
+import requests
+
+BASE = "https://appstoreconnect.apple.com"
+
+APPLE_ID = int(os.environ.get("APPLE_ID", "6849903782"))
+SKU = os.environ.get("SKU", "Revisitedlabs-stem-gatita")
+BUNDLE_ID = os.environ.get("BUNDLE_ID", "com.revisitedlabs.gatitasing")
+VERSION = os.environ.get("VERSION", "1.0.0")
+LOCALE = "en-US"
+
+METADATA = {
+    "name": "Gatita Sing: Kids Karaoke",
+    "subtitle": "Offline kids karaoke for ages 4-7",
+    "description": (
+        "Gatita Sing is an offline-only karaoke app for kids ages 4-7. "
+        "Sing along with Gatita using bundled songs, tempo and pitch "
+        "controls, a visual pitch guide, looping, and Save My Karaoke. "
+        "No ads, accounts, microphone, recording, uploads, analytics, "
+        "purchases, or external links."
+    ),
+    "keywords": "karaoke, kids, singing, Gatita, children, music",
+    "supportUrl": "https://stemstudio.revisitedlabs.com",
+    "marketingUrl": "https://stemstudio.revisitedlabs.com",
+    "privacyPolicyUrl": "https://stemstudio.revisitedlabs.com/privacy/gatita-sing",
+}
+
+
+def make_jwt(key_id: str, issuer_id: str, private_key: str) -> str:
+    now = int(time.time())
+    payload = {
+        "iss": issuer_id,
+        "iat": now,
+        "exp": now + 20 * 60,
+        "aud": "appstoreconnect-v1",
+    }
+    headers = {"alg": "ES256", "kid": key_id, "typ": "JWT"}
+    return jwt.encode(payload, private_key, algorithm="ES256", headers=headers)
+
+
+class ASC:
+    def __init__(self, key_id: str, issuer_id: str, private_key: str):
+        self.token = make_jwt(key_id, issuer_id, private_key)
+        self.session = requests.Session()
+        self.session.headers.update(
+            {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+        )
+
+    def _request(self, method: str, path: str, params: dict | None = None,
+                 body: dict | None = None) -> dict:
+        r = self.session.request(method, f"{BASE}{path}", params=params, json=body)
+        if r.status_code >= 400:
+            print(f"ASC {method} {path} failed: {r.status_code} {r.text}", file=sys.stderr)
+            r.raise_for_status()
+        if r.text.strip():
+            return r.json()
+        return {}
+
+    def get(self, path: str, params: dict | None = None) -> dict:
+        return self._request("GET", path, params=params)
+
+    def post(self, path: str, body: dict) -> dict:
+        return self._request("POST", path, body=body)
+
+    def patch(self, path: str, body: dict) -> dict:
+        return self._request("PATCH", path, body=body)
+
+
+def find_version(asc: ASC, app_id: int, version: str) -> str | None:
+    versions = asc.get(f"/v1/apps/{app_id}/appStoreVersions")
+    for v in versions.get("data", []):
+        if v["attributes"]["versionString"] == version:
+            return v["id"]
+    return None
+
+
+def upsert_localization(asc: ASC, version_id: str, metadata: dict, locale: str) -> None:
+    localizations = asc.get(f"/v1/appStoreVersions/{version_id}/appStoreVersionLocalizations")
+    existing = next(
+        (l for l in localizations.get("data", [])
+         if l["attributes"]["locale"] == locale),
+        None,
+    )
+    body = {
+        "data": {
+            "type": "appStoreVersionLocalizations",
+            "attributes": {**metadata, "locale": locale},
+        }
+    }
+    if existing:
+        asc.patch(f"/v1/appStoreVersionLocalizations/{existing['id']}", body)
+        print(f"Updated {locale} localization for version {version_id}")
+    else:
+        body["data"]["relationships"] = {
+            "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}}
+        }
+        asc.post("/v1/appStoreVersionLocalizations", body)
+        print(f"Created {locale} localization for version {version_id}")
+
+
+def main() -> int:
+    key_id = os.environ.get("ASC_KEY_ID", "")
+    issuer_id = os.environ.get("ASC_ISSUER_ID", "")
+    key_path = os.environ.get("ASC_KEY_PATH", "")
+    apple_id = int(os.environ.get("APPLE_ID", str(APPLE_ID)))
+    sku = os.environ.get("SKU", SKU)
+    bundle_id = os.environ.get("BUNDLE_ID", BUNDLE_ID)
+    version = os.environ.get("VERSION", VERSION)
+
+    missing = [k for k, v in (("ASC_KEY_ID", key_id), ("ASC_ISSUER_ID", issuer_id),
+                              ("ASC_KEY_PATH", key_path)) if not v]
+    if missing:
+        print(f"Missing required env: {', '.join(missing)}", file=sys.stderr)
+        return 2
+
+    p = Path(key_path)
+    if not p.is_file():
+        print(f"Private key not found: {key_path}", file=sys.stderr)
+        return 2
+    private_key = p.read_text()
+
+    asc = ASC(key_id, issuer_id, private_key)
+
+    app = asc.get(f"/v1/apps/{apple_id}")
+    current_bundle = app["data"]["attributes"]["bundleId"]
+    print(f"App: {app['data']['attributes']['name']} bundle={current_bundle}")
+    if current_bundle != bundle_id:
+        print(f"WARNING: app bundle {current_bundle} != expected {bundle_id}", file=sys.stderr)
+
+    version_id = find_version(asc, apple_id, version)
+    if version_id:
+        print(f"Version {version} exists: {version_id}")
+    else:
+        created = asc.post(
+            "/v1/appStoreVersions",
+            {"data": {"type": "appStoreVersions",
+                      "attributes": {"versionString": version}}},
+        )
+        version_id = created["data"]["id"]
+        print(f"Created version {version}: {version_id}")
+
+    upsert_localization(asc, version_id, METADATA, LOCALE)
+    print(f"DONE: Gatita Sing ASC metadata upserted for Apple ID {apple_id}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
