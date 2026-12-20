@@ -14,6 +14,7 @@ on:
           - 'nonogram_revisited'
           - 'kakuro_revisited'
           - 'stem-studio'
+          - 'gatitasing'
           - 'midi-companion'
           - 'mockingboard-revisited'
           - 'dolce-colore'
@@ -135,6 +136,16 @@ jobs:
               WORKSPACE_PATH="ios/App/App.xcodeproj"
               PROV_SECRET="${{ secrets.PROV_STEM_STUDIO }}"
               BUILD_TYPE="stem-studio"
+              ;;
+            "gatitasing")
+              # Standalone iOS kids karaoke app (feat/gatita-sing-v3 on stem-studio).
+              # iOS-only in v1; no web frontend, no Capacitor, no model-weight download.
+              # Pending IDs: app name reservation + provisioning profile PROV_GATITA_SING.
+              REPO="ntropey/stem-studio"
+              BUNDLE_ID="com.revisitedlabs.gatitasing"
+              WORKSPACE_PATH="Apps/GatitaSing/GatitaSing.xcodeproj"
+              PROV_SECRET="${{ secrets.PROV_GATITA_SING }}"
+              BUILD_TYPE="gatitasing"
               ;;
             "midi-companion")
               REPO="ntropey/midi-companion"
@@ -265,6 +276,14 @@ jobs:
               npm ci || npm install
               npm run build
               npx cap sync ios
+              ;;
+            "gatitasing")
+              # Standalone SwiftUI iOS app: bundled catalog, no web build, no Capacitor sync,
+              # no separation-model download in v1. Only bump the iOS build number if supplied.
+              if [ -n "$BUILD_NUMBER" ]; then
+                sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" Apps/GatitaSing/GatitaSing.xcodeproj/project.pbxproj
+              fi
+              echo "Gatita Sing: SwiftUI app ready for xcodebuild archive."
               ;;
             "dolce-colore")
               if [ -n "$BUILD_NUMBER" ]; then
