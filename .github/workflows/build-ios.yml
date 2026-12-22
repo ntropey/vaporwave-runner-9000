@@ -307,6 +307,35 @@ jobs:
               ;;
           esac
 
+      - name: Check Out Runner Scripts
+        uses: actions/checkout@v4
+        with:
+          path: runner_src
+          sparse-checkout: .github/scripts
+
+      - name: Ensure Provisioning Profile (ASC API fallback when no PROV_* secret)
+        env:
+          ASC_KEY_ID: ${{ secrets.KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.KEY_BASE64 }}
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+        run: |
+          if [ -n "$(tr -d '[:space:]' < $RUNNER_TEMP/target_profile.b64)" ]; then
+            echo "Using provisioning profile from repository secret."
+            exit 0
+          fi
+          echo "No PROV_* secret for ${{ inputs.target_app }}; provisioning via App Store Connect API."
+          python3 -m venv "$RUNNER_TEMP/asc-venv"
+          "$RUNNER_TEMP/asc-venv/bin/pip" install --quiet --disable-pip-version-check "pyjwt[crypto]" requests cryptography
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$RUNNER_TEMP/profile_cert.p12"
+          BUNDLE_ID="${{ steps.config.outputs.bundle_id }}" \
+          PROFILE_NAME="${{ inputs.target_app }}_AppStore_Auto" \
+          OUTPUT="$RUNNER_TEMP/target_profile.b64" \
+          P12_PATH="$RUNNER_TEMP/profile_cert.p12" \
+            "$RUNNER_TEMP/asc-venv/bin/python" runner_src/.github/scripts/asc_ensure_profile.py
+          rm -f "$RUNNER_TEMP/profile_cert.p12"
+
       - name: Install Apple Certificate and Provisioning Profile
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
