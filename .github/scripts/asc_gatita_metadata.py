@@ -45,7 +45,7 @@ LOCALE = "en-US"
 
 METADATA = {
     "name": "Gatita Sing: Kids Karaoke",
-    "subtitle": "Offline kids karaoke for ages 4-7",
+    "subtitle": "Offline kids karaoke ages 4-7",
     "description": (
         "Gatita Sing is an offline-only karaoke app for kids ages 4-7. "
         "Sing along with Gatita using bundled songs, tempo and pitch "
@@ -98,6 +98,27 @@ class ASC:
 
     def patch(self, path: str, body: dict) -> dict:
         return self._request("PATCH", path, body=body)
+
+
+def validate_metadata(metadata: dict) -> None:
+    limits = {
+        "name": 30,
+        "subtitle": 30,
+        "keywords": 100,
+        "description": 4000,
+        "supportUrl": 255,
+        "marketingUrl": 255,
+        "privacyPolicyUrl": 255,
+    }
+    errors = []
+    for key, limit in limits.items():
+        value = metadata.get(key, "")
+        if not value:
+            errors.append(f"{key} is empty")
+        elif len(value) > limit:
+            errors.append(f"{key} is {len(value)} chars (limit {limit})")
+    if errors:
+        sys.exit("Invalid Gatita Sing metadata: " + "; ".join(errors))
 
 
 def find_version(asc: ASC, app_id: int, version: str) -> str | None:
@@ -153,13 +174,18 @@ def main() -> int:
         return 2
     private_key = p.read_text()
 
+    validate_metadata(METADATA)
     asc = ASC(key_id, issuer_id, private_key)
 
     app = asc.get(f"/v1/apps/{apple_id}")
-    current_bundle = app["data"]["attributes"]["bundleId"]
-    print(f"App: {app['data']['attributes']['name']} bundle={current_bundle}")
+    attrs = app["data"]["attributes"]
+    current_bundle = attrs["bundleId"]
+    current_sku = attrs.get("sku")
+    print(f"App: {attrs['name']} bundle={current_bundle} sku={current_sku}")
     if current_bundle != bundle_id:
-        print(f"WARNING: app bundle {current_bundle} != expected {bundle_id}", file=sys.stderr)
+        sys.exit(f"App {apple_id} bundle {current_bundle} != expected {bundle_id}")
+    if current_sku and current_sku != sku:
+        sys.exit(f"App {apple_id} SKU {current_sku} != expected {sku}")
 
     version_id = find_version(asc, apple_id, version)
     if version_id:
@@ -167,8 +193,13 @@ def main() -> int:
     else:
         created = asc.post(
             "/v1/appStoreVersions",
-            {"data": {"type": "appStoreVersions",
-                      "attributes": {"versionString": version}}},
+            {"data": {
+                "type": "appStoreVersions",
+                "attributes": {"versionString": version, "platform": "IOS"},
+                "relationships": {
+                    "app": {"data": {"type": "apps", "id": str(apple_id)}}
+                },
+            }},
         )
         version_id = created["data"]["id"]
         print(f"Created version {version}: {version_id}")

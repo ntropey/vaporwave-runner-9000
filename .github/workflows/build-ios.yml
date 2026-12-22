@@ -19,7 +19,7 @@ on:
           - 'mockingboard-revisited'
           - 'dolce-colore'
       branch:
-        description: 'Git branch'
+        description: 'Git branch (gatitasing: use feat/gatita-sing-v3 on ntropey/stem-studio)'
         required: true
         default: 'main'
       build_number:
@@ -130,9 +130,11 @@ jobs:
               BUILD_TYPE="stem-studio"
               ;;
             "gatitasing")
-              # Standalone iOS kids karaoke app (feat/gatita-sing-v3 on stem-studio).
+              # Standalone iOS kids karaoke app, built from feat/gatita-sing-v3 on stem-studio.
               # iOS-only in v1; no web frontend, no Capacitor, no model-weight download.
-              # Pending IDs: app name reservation + provisioning profile PROV_GATITA_SING.
+              # App Store Connect: Apple ID 6849903782, SKU Revisitedlabs-stem-gatita.
+              # PROV_GATITA_SING is optional; when unset the workflow auto-provisions an
+              # IOS_APP_STORE profile through the ASC API (asc_ensure_profile.py).
               REPO="ntropey/stem-studio"
               BUNDLE_ID="com.revisitedlabs.gatitasing"
               WORKSPACE_PATH="Apps/GatitaSing/GatitaSing.xcodeproj"
@@ -178,6 +180,14 @@ jobs:
           BRANCH="${{ inputs.branch }}"
           echo "Cloning $REPO (branch: $BRANCH)..."
           git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${{ secrets.GH_PAT }}@github.com/$REPO.git" app_src
+          WORKSPACE_PATH="${{ steps.config.outputs.workspace_path }}"
+          if [ ! -e "app_src/$WORKSPACE_PATH" ]; then
+            echo "::error::Target project '$WORKSPACE_PATH' was not found in $REPO@$BRANCH."
+            if [ "${{ inputs.target_app }}" = "gatitasing" ]; then
+              echo "::error::gatitasing lives on branch feat/gatita-sing-v3 of ntropey/stem-studio."
+            fi
+            exit 1
+          fi
 
       - name: Build Web Assets and Sync Capacitor
         env:

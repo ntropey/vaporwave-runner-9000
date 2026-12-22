@@ -7,6 +7,7 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
 ## Workflows
 
 - **iOS (`build-ios.yml`):** GitHub Actions macOS (Apple Silicon), Node 22, pnpm 12, newest Xcode, manual Apple Distribution signing, direct TestFlight / App Store Connect upload.
+  - `gatitasing` builds the standalone Gatita Sing SwiftUI app from `ntropey/stem-studio` branch `feat/gatita-sing-v3` (project `Apps/GatitaSing/GatitaSing.xcodeproj`, scheme `App`, bundle `com.revisitedlabs.gatitasing`, Apple ID `6849903782`, SKU `Revisitedlabs-stem-gatita`). `PROV_GATITA_SING` is optional; when unset, the workflow auto-provisions the App Store profile via the App Store Connect API.
 - **Android (`build-android.yml`):** GitHub Actions Ubuntu, Node 22, pnpm 12, Java 21, signed `.aab` uploaded privately to `ntropey/revisited-builds-private` (`<target_app>-android`).
 - **macOS (`build-macos-academic.yml`):** Signed and notarized `.dmg` uploaded privately to `ntropey/revisited-builds-private` (`logisim-<edition>-macos`).
 - **macOS Dolce Colore (`build-macos-dolce.yml`):** Signed and notarized `.dmg` for `standard` / `pro`, Apple Silicon PyInstaller bundle with the float32-compute DDColor graph and a static FFmpeg, uploaded privately to `ntropey/revisited-builds-private` (`dolce-colore-macos-<edition>`). Set `runner: dolce-macos` to use the optional self-hosted Apple Silicon Mac; the default remains GitHub-hosted `macos-latest`. See [INFRASTRUCTURE.md](INFRASTRUCTURE.md).
@@ -17,6 +18,7 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
 - **ASC Metadata (`set-asc-metadata.yml`):** Applies the app name/subtitle and version keywords/promotional text/What's New directly through the App Store Connect API, with a dry-run mode and character-limit validation.
 - **ASC Event (`set-asc-event.yml`):** Creates or updates an in-app event, uploads the 16:9 card and 9:16 details images, and can attach the event to the version review submission.
 - **ASC IAP Price (`set-asc-iap-price.yml`):** Schedules a temporary sale price and the regular price that follows it for an in-app purchase.
+- **ASC Gatita Sing Metadata (`set-asc-gatita-metadata.yml`):** Upserts the `1.0.0` App Store version and en-US metadata for Gatita Sing (`com.revisitedlabs.gatitasing`, Apple ID `6849903782`).
 - **ASC Fleet Snapshot (`check-asc-fleet.yml`):** Queries App Store Connect silently and uploads `asc-fleet-status.json` to private vault release `asc-fleet-status` in `ntropey/revisited-builds-private` (zero app data in public logs).
 - **Vault Check & Artifact Purge (`purge-artifacts.yml`):** Verifies `GH_PAT` write access to `ntropey/revisited-builds-private` and purges stray public Actions artifacts (nightly schedule or manual `dry_run` / `delete_all` dispatch).
 
