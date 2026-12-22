@@ -163,18 +163,25 @@ def upsert_localization(asc: ASC, version_id: str, metadata: dict, locale: str) 
          if l["attributes"]["locale"] == locale),
         None,
     )
-    body = {
-        "data": {
-            "type": "appStoreVersionLocalizations",
-            "attributes": {**metadata, "locale": locale},
-        }
-    }
     if existing:
+        body = {
+            "data": {
+                "id": existing["id"],
+                "type": "appStoreVersionLocalizations",
+                "attributes": dict(metadata),
+            }
+        }
         asc.patch(f"/v1/appStoreVersionLocalizations/{existing['id']}", body)
         print(f"Updated {locale} localization for version {version_id}")
     else:
-        body["data"]["relationships"] = {
-            "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}}
+        body = {
+            "data": {
+                "type": "appStoreVersionLocalizations",
+                "attributes": {**metadata, "locale": locale},
+                "relationships": {
+                    "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}}
+                },
+            }
         }
         asc.post("/v1/appStoreVersionLocalizations", body)
         print(f"Created {locale} localization for version {version_id}")
