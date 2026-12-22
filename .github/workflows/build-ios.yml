@@ -30,14 +30,6 @@ on:
         description: 'Override iOS Marketing Version (optional)'
         required: false
         default: ''
-      signing_mode:
-        description: 'manual = pass the profile on the xcodebuild command line. project = use the app project signing settings (needed when SPM packages reject provisioning profiles).'
-        required: false
-        type: choice
-        default: 'project'
-        options:
-          - 'manual'
-          - 'project'
   workflow_call:
     inputs:
       target_app:
@@ -60,7 +52,7 @@ on:
         type: string
         default: ''
       signing_mode:
-        description: 'manual or project (project = trust the app project signing)'
+        description: 'DEPRECATED, ignored. Signing is always injected into the app target only.'
         required: false
         type: string
         default: 'project'
@@ -394,23 +386,59 @@ jobs:
           fi
           echo "Building with: $BUILD_FLAG in $(pwd)"
 
-          # Command-line build settings apply to EVERY target in the build graph, including SPM
-          # package targets, which are static libraries and cannot carry a provisioning profile.
-          # "project" mode therefore leaves ALL signing settings to the app target's own Release
-          # config. The arg list is built as an array so an empty expansion can never emit "".
-          CMD=(xcodebuild $BUILD_FLAG -scheme App -configuration Release -archivePath "$RUNNER_TEMP/App.xcarchive" archive)
-          if [ "${{ inputs.signing_mode || 'project' }}" = "manual" ]; then
-            CMD+=(DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY" PROVISIONING_PROFILE_SPECIFIER="$profile_name")
-          else
-            echo "Signing mode: project (all signing settings come from the app target)"
-          fi
+          # Signing is injected ONLY into the app target's build configurations inside its own
+          # project.pbxproj. Never pass signing settings on the xcodebuild command line: those apply
+          # to every target in the graph (SPM resource bundles reject provisioning profiles), and
+          # passing nothing fails for projects without a team ("requires a development team").
+          PBXPROJ_PATH="$(basename "$WORKSPACE_REL")"
+          [[ "$PBXPROJ_PATH" == *.xcodeproj ]] || PBXPROJ_PATH="$(ls -d *.xcodeproj | head -1)"
+          PBXPROJ_PATH="$PBXPROJ_PATH/project.pbxproj"
+          BUNDLE_ID="$BUNDLE_ID" TEAM="$DEVELOPMENT_TEAM" IDENTITY="$CODE_SIGN_IDENTITY" PROFILE="$profile_name" \
+          python3 - "$PBXPROJ_PATH" <<'PY'
+          import os, re, sys
+          path = sys.argv[1]
+          src = open(path, encoding="utf-8").read()
+          bundle = os.environ["BUNDLE_ID"]
+          settings = {
+              "DEVELOPMENT_TEAM": os.environ["TEAM"],
+              "CODE_SIGN_STYLE": "Manual",
+              "CODE_SIGN_IDENTITY": '"%s"' % os.environ["IDENTITY"],
+              '"CODE_SIGN_IDENTITY[sdk=iphoneos*]"': '"%s"' % os.environ["IDENTITY"],
+              "PROVISIONING_PROFILE_SPECIFIER": '"%s"' % os.environ["PROFILE"],
+              "PROVISIONING_PROFILE": '""',
+          }
+          block_re = re.compile(r"(buildSettings = \{\n)(.*?)(\n\t*\};)", re.S)
+          bid_re = re.compile(r'PRODUCT_BUNDLE_IDENTIFIER = "?%s"?;' % re.escape(bundle))
+          patched = 0
+          def patch(m):
+              global patched
+              body = m.group(2)
+              if not bid_re.search(body):
+                  return m.group(0)
+              indent = re.match(r"\t*", body).group(0) or "\t\t\t\t"
+              for key, val in settings.items():
+                  body = re.sub(r"\n?[ \t]*%s = [^;]*;" % re.escape(key), "", "\n" + body).lstrip("\n")
+                  body += "\n%s%s = %s;" % (indent, key, val)
+              patched += 1
+              return m.group(1) + body + m.group(3)
+          out = block_re.sub(patch, src)
+          if not patched:
+              sys.exit("No build configuration with PRODUCT_BUNDLE_IDENTIFIER = %s in %s" % (bundle, path))
+          open(path, "w", encoding="utf-8").write(out)
+          print("Injected manual signing into %d app build configuration(s) of %s" % (patched, path))
+          PY
 
-          "${CMD[@]}"
+          SCHEME="${IOS_SCHEME:-App}"
+          xcodebuild $BUILD_FLAG -scheme "$SCHEME" -configuration Release -archivePath "$RUNNER_TEMP/App.xcarchive" archive
 
           xcodebuild -exportArchive \
             -archivePath $RUNNER_TEMP/App.xcarchive \
             -exportOptionsPlist $RUNNER_TEMP/exportOptions.plist \
             -exportPath $RUNNER_TEMP/build
+
+          # Exported IPA is named after the product (e.g. GatitaSing.ipa); normalize to App.ipa.
+          IPA=$(ls "$RUNNER_TEMP"/build/*.ipa | head -1)
+          [ "$IPA" = "$RUNNER_TEMP/build/App.ipa" ] || mv "$IPA" "$RUNNER_TEMP/build/App.ipa"
 
       - name: Upload IPA to App Store Connect / TestFlight
         env:
