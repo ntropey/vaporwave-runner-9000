@@ -121,10 +121,37 @@ def validate_metadata(metadata: dict) -> None:
         sys.exit("Invalid Gatita Sing metadata: " + "; ".join(errors))
 
 
+EDITABLE_VERSION_STATES = {
+    "PREPARE_FOR_SUBMISSION",
+    "METADATA_REJECTED",
+    "DEVELOPER_REJECTED",
+    "REJECTED",
+}
+
+
 def find_version(asc: ASC, app_id: int, version: str) -> str | None:
-    versions = asc.get(f"/v1/apps/{app_id}/appStoreVersions")
-    for v in versions.get("data", []):
+    versions = asc.get(f"/v1/apps/{app_id}/appStoreVersions").get("data", [])
+    for v in versions:
+        attrs = v["attributes"]
+        print(f"Existing version {attrs.get('versionString')} state={attrs.get('appStoreState')} id={v['id']}")
+    for v in versions:
         if v["attributes"]["versionString"] == version:
+            return v["id"]
+    # A newly created App Store Connect record usually starts with an editable
+    # placeholder version (for example 1.0). Reuse/rename it instead of trying
+    # to create a second editable version, which ASC rejects with 409.
+    for v in versions:
+        if v["attributes"].get("appStoreState") in EDITABLE_VERSION_STATES:
+            old = v["attributes"]["versionString"]
+            print(f"Renaming editable version {old} -> {version} ({v['id']})")
+            asc.patch(
+                f"/v1/appStoreVersions/{v['id']}",
+                {"data": {
+                    "id": v["id"],
+                    "type": "appStoreVersions",
+                    "attributes": {"versionString": version},
+                }},
+            )
             return v["id"]
     return None
 
