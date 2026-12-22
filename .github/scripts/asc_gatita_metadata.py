@@ -35,7 +35,7 @@ from pathlib import Path
 import jwt
 import requests
 
-BASE = "https://appstoreconnect.apple.com"
+BASE = "https://api.appstoreconnect.apple.com"
 
 APPLE_ID = int(os.environ.get("APPLE_ID", "6849903782"))
 SKU = os.environ.get("SKU", "Revisitedlabs-stem-gatita")
