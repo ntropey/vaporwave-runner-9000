@@ -156,6 +156,10 @@ def find_version(asc: ASC, app_id: int, version: str) -> str | None:
     return None
 
 
+VERSION_LOCALIZATION_KEYS = ("description", "keywords", "supportUrl", "marketingUrl")
+APP_INFO_LOCALIZATION_KEYS = ("name", "subtitle", "privacyPolicyUrl")
+
+
 def upsert_localization(asc: ASC, version_id: str, metadata: dict, locale: str) -> None:
     localizations = asc.get(f"/v1/appStoreVersions/{version_id}/appStoreVersionLocalizations")
     existing = next(
@@ -163,12 +167,13 @@ def upsert_localization(asc: ASC, version_id: str, metadata: dict, locale: str) 
          if l["attributes"]["locale"] == locale),
         None,
     )
+    attrs = {key: metadata[key] for key in VERSION_LOCALIZATION_KEYS}
     if existing:
         body = {
             "data": {
                 "id": existing["id"],
                 "type": "appStoreVersionLocalizations",
-                "attributes": dict(metadata),
+                "attributes": attrs,
             }
         }
         asc.patch(f"/v1/appStoreVersionLocalizations/{existing['id']}", body)
@@ -177,7 +182,7 @@ def upsert_localization(asc: ASC, version_id: str, metadata: dict, locale: str) 
         body = {
             "data": {
                 "type": "appStoreVersionLocalizations",
-                "attributes": {**metadata, "locale": locale},
+                "attributes": {**attrs, "locale": locale},
                 "relationships": {
                     "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}}
                 },
@@ -185,6 +190,44 @@ def upsert_localization(asc: ASC, version_id: str, metadata: dict, locale: str) 
         }
         asc.post("/v1/appStoreVersionLocalizations", body)
         print(f"Created {locale} localization for version {version_id}")
+
+
+def upsert_app_info_localization(asc: ASC, app_id: int, metadata: dict, locale: str) -> None:
+    app_infos = asc.get(f"/v1/apps/{app_id}/appInfos").get("data", [])
+    if not app_infos:
+        sys.exit(f"No appInfo found for app {app_id}")
+    app_info = app_infos[0]
+    app_info_id = app_info["id"]
+    print(f"Using appInfo {app_info_id} state={app_info['attributes'].get('state')}")
+    localizations = asc.get(f"/v1/appInfos/{app_info_id}/appInfoLocalizations")
+    existing = next(
+        (l for l in localizations.get("data", [])
+         if l["attributes"]["locale"] == locale),
+        None,
+    )
+    attrs = {key: metadata[key] for key in APP_INFO_LOCALIZATION_KEYS}
+    if existing:
+        body = {
+            "data": {
+                "id": existing["id"],
+                "type": "appInfoLocalizations",
+                "attributes": attrs,
+            }
+        }
+        asc.patch(f"/v1/appInfoLocalizations/{existing['id']}", body)
+        print(f"Updated {locale} appInfo localization for app {app_id}")
+    else:
+        body = {
+            "data": {
+                "type": "appInfoLocalizations",
+                "attributes": {**attrs, "locale": locale},
+                "relationships": {
+                    "appInfo": {"data": {"type": "appInfos", "id": app_info_id}}
+                },
+            }
+        }
+        asc.post("/v1/appInfoLocalizations", body)
+        print(f"Created {locale} appInfo localization for app {app_id}")
 
 
 def main() -> int:
@@ -239,6 +282,7 @@ def main() -> int:
         print(f"Created version {version}: {version_id}")
 
     upsert_localization(asc, version_id, METADATA, LOCALE)
+    upsert_app_info_localization(asc, apple_id, METADATA, LOCALE)
     print(f"DONE: Gatita Sing ASC metadata upserted for Apple ID {apple_id}")
     return 0
 
