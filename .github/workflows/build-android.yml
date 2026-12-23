@@ -1,6 +1,10 @@
 name: Vaporwave Runner 9000 - Android AAB Builder
 
 on:
+  # Isolated one-shot build branch. The regular main workflow is unchanged.
+  push:
+    branches: ['build/mochikaraoke-perf-1.0.5']
+    paths: ['.github/workflows/build-android.yml']
   workflow_dispatch:
     inputs:
       target_app:
@@ -29,14 +33,14 @@ on:
 
 jobs:
   build-aab:
-    name: Build & Sign Android AAB (${{ inputs.target_app }})
+    name: Build & Sign Android AAB (${{ (inputs.target_app || 'mochikaraoke') }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - name: Resolve Target App Configuration
         id: config
         run: |
-          APP="${{ inputs.target_app }}"
+          APP="${{ (inputs.target_app || 'mochikaraoke') }}"
           case "$APP" in
             "logisim-lite")
               echo "repo=ntropey/logisim_revisited" >> "$GITHUB_OUTPUT"
@@ -83,7 +87,7 @@ jobs:
           node-version: 24
 
       - name: Set up pnpm
-        if: inputs.target_app == 'logisim-lite'
+        if: (inputs.target_app || 'mochikaraoke') == 'logisim-lite'
         uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -97,15 +101,21 @@ jobs:
       - name: Clone app repository
         env:
           REPO: ${{ steps.config.outputs.repo }}
-          BRANCH: ${{ inputs.branch }}
+          BRANCH: ${{ (inputs.branch || 'feat/mochikaraoke') }}
         run: |
           git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${{ secrets.GH_PAT }}@github.com/$REPO.git" app_src
+
+      - name: Verify exact Mochi performance source revision
+        if: github.event_name == 'push'
+        run: |
+          test "$(git -C app_src rev-parse HEAD)" = "3c5f4893289cd25fb786a04014b4b1895e84f5c2"
+          git -C app_src log -1 --format='%h %s'
 
       - name: Apply version overrides
         env:
           ANDROID_DIR: ${{ steps.config.outputs.android_dir }}
-          VERSION_CODE: ${{ inputs.version_code }}
-          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ (inputs.version_code || (github.event_name == 'push' && '7') || '') }}
+          VERSION_NAME: ${{ (inputs.version_name || (github.event_name == 'push' && '1.0.5') || '') }}
         run: |
           cd "app_src/$ANDROID_DIR/app"
           if [ -z "$VERSION_CODE" ]; then
@@ -119,7 +129,7 @@ jobs:
           grep -n "versionCode\|versionName" build.gradle
 
       - name: Download On-Device Model Weights (Stem Studio)
-        if: inputs.target_app == 'stem-studio'
+        if: (inputs.target_app || 'mochikaraoke') == 'stem-studio'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
@@ -128,7 +138,7 @@ jobs:
           ls -lh app_src/weights/htdemucs_fp16weights_pruned.onnx
 
       - name: Download On-Device Model Weights (MochiKaraoke)
-        if: inputs.target_app == 'mochikaraoke'
+        if: (inputs.target_app || 'mochikaraoke') == 'mochikaraoke'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
@@ -136,8 +146,17 @@ jobs:
           gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D app_src/Apps/MochiKaraoke/app/weights -R ntropey/stem-studio
           ls -lh app_src/Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx
 
+      - name: Pre-render bundled demo (MochiKaraoke)
+        if: (inputs.target_app || 'mochikaraoke') == 'mochikaraoke'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mochi-demo-venv"
+          "$RUNNER_TEMP/mochi-demo-venv/bin/python" -m pip install --disable-pip-version-check "numpy<3" onnxruntime
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          cd app_src
+          "$RUNNER_TEMP/mochi-demo-venv/bin/python" Apps/MochiKaraoke/tools/render_demo.py --threads 4 --model Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx --source Apps/MochiKaraoke/app/android/app/src/main/assets/samples/demo.mp3 --output-dir Apps/MochiKaraoke/app/android/app/src/main/assets/samples
+
       - name: Prepare On-Device Model Weights (Dolce Colore)
-        if: inputs.target_app == 'dolce-colore'
+        if: (inputs.target_app || 'mochikaraoke') == 'dolce-colore'
         run: |
           mkdir -p app_src/models app_src/weights
           echo "Downloading DDColor tiny FP16 source model..."
@@ -152,7 +171,7 @@ jobs:
           ls -lh app_src/weights/ddcolor-tiny-mobile.onnx
 
       - name: Build web assets and sync Capacitor Android (LogicSim)
-        if: inputs.target_app == 'logisim-lite'
+        if: (inputs.target_app || 'mochikaraoke') == 'logisim-lite'
         run: |
           cd app_src
           pnpm install
@@ -161,7 +180,7 @@ jobs:
           npx cap sync android
 
       - name: Build web assets and sync Capacitor Android (Stem Studio / Dolce Colore)
-        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
+        if: (inputs.target_app || 'mochikaraoke') == 'stem-studio' || (inputs.target_app || 'mochikaraoke') == 'dolce-colore'
         run: |
           cd app_src/frontend
           npm ci || npm install
@@ -169,15 +188,24 @@ jobs:
           npx cap sync android
 
       - name: Build web assets and sync Capacitor Android (MochiKaraoke)
-        if: inputs.target_app == 'mochikaraoke'
+        if: (inputs.target_app || 'mochikaraoke') == 'mochikaraoke'
         run: |
           cd app_src/Apps/MochiKaraoke/app
           npm install --no-audit --no-fund
           npm run build
           npx cap sync android
 
+      - name: Run Android Engine and UI Unit Tests (MochiKaraoke)
+        if: (inputs.target_app || 'mochikaraoke') == 'mochikaraoke'
+        run: |
+          cd app_src/Apps/MochiKaraoke/app
+          npm test
+          cd android
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon
+
       - name: Run Android Engine Unit Tests (Stem Studio / Dolce Colore)
-        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
+        if: (inputs.target_app || 'mochikaraoke') == 'stem-studio' || (inputs.target_app || 'mochikaraoke') == 'dolce-colore'
         run: |
           cd app_src/android
           chmod +x gradlew
@@ -186,7 +214,7 @@ jobs:
       - name: Restore upload keystore
         id: keystore
         env:
-          TARGET_APP: ${{ inputs.target_app }}
+          TARGET_APP: ${{ (inputs.target_app || 'mochikaraoke') }}
           STEM_KEYSTORE_BASE64: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_BASE64 }}
           STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
           STEM_KEY_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEY_PASSWORD }}
@@ -238,7 +266,7 @@ jobs:
           esac
 
       - name: Build signed release bundle (LogicSim)
-        if: inputs.target_app == 'logisim-lite'
+        if: (inputs.target_app || 'mochikaraoke') == 'logisim-lite'
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/upload.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -250,7 +278,7 @@ jobs:
           ./gradlew bundleRelease --no-daemon
 
       - name: Build signed release bundle (Stem Studio / Dolce Colore)
-        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
+        if: (inputs.target_app || 'mochikaraoke') == 'stem-studio' || (inputs.target_app || 'mochikaraoke') == 'dolce-colore'
         env:
           KEYSTORE_MODE: ${{ steps.keystore.outputs.keystore_mode }}
           STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
@@ -281,7 +309,7 @@ jobs:
           ./gradlew :app:bundleRelease --no-daemon
 
       - name: Build signed release bundle (MochiKaraoke)
-        if: inputs.target_app == 'mochikaraoke'
+        if: (inputs.target_app || 'mochikaraoke') == 'mochikaraoke'
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -294,18 +322,29 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:bundleRelease --no-daemon
 
+      - name: Audit Android bundle size and model delivery (MochiKaraoke)
+        if: (inputs.target_app || 'mochikaraoke') == 'mochikaraoke'
+        env:
+          AAB: ${{ steps.config.outputs.aab_path }}
+        run: |
+          set -euo pipefail
+          echo '### MochiKaraoke Android bundle audit' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          python3 app_src/Apps/MochiKaraoke/tools/audit_aab.py "$AAB" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Gatita Sing Android port pending
-        if: inputs.target_app == 'gatitasing'
+        if: (inputs.target_app || 'mochikaraoke') == 'gatitasing'
         run: |
           echo "Gatita Sing is iOS-only in v1 (feat/gatita-sing-v3 on stem-studio)."
           echo "Android port is scheduled for a later phase; no AAB is produced for this target."
           exit 0
 
       - name: Verify signature
-        if: inputs.target_app != 'gatitasing'
+        if: (inputs.target_app || 'mochikaraoke') != 'gatitasing'
         env:
           AAB: ${{ steps.config.outputs.aab_path }}
-          TARGET_APP: ${{ inputs.target_app }}
+          TARGET_APP: ${{ (inputs.target_app || 'mochikaraoke') }}
         run: |
           jarsigner -verify "$AAB" | head -1
           CERT_INFO=$(keytool -printcert -jarfile "$AAB")
@@ -319,14 +358,14 @@ jobs:
           fi
 
       - name: Upload AAB to Private Vault
-        if: inputs.target_app != 'gatitasing'
+        if: (inputs.target_app || 'mochikaraoke') != 'gatitasing'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           REPO: ${{ steps.config.outputs.repo }}
-          BRANCH: ${{ inputs.branch }}
+          BRANCH: ${{ (inputs.branch || 'feat/mochikaraoke') }}
           AAB_PATH: ${{ steps.config.outputs.aab_path }}
           ASSET_NAME: ${{ steps.config.outputs.artifact_name }}.aab
-          TAG: ${{ inputs.target_app }}-android
+          TAG: ${{ (inputs.target_app || 'mochikaraoke') }}-android
         run: |
           set -euo pipefail
           VAULT="ntropey/revisited-builds-private"
