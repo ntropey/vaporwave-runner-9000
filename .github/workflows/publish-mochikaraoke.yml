@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      RELEASE_MODE: publish
+      RELEASE_MODE: diagnose
       EXPECTED_SHA256: a3c3bfce59834b473d3083c519a1bcd6e31f769317f63bc281fa1805eeeab731
       EXPECTED_CODE: '7'
       PACKAGE: com.revisitedlabs.mochikaraoke
@@ -63,7 +63,8 @@ jobs:
           code = int(os.environ["EXPECTED_CODE"])
           digest = os.environ["EXPECTED_SHA256"]
           version = os.environ["VERSION_NAME"]
-          publish = os.environ["RELEASE_MODE"] == "publish"
+          mode = os.environ["RELEASE_MODE"]
+          publish = mode in ("publish", "diagnose")
           base = f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{package}/edits"
           upload_base = f"https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/{package}/edits"
           def req(method, url, label, **kwargs):
@@ -73,7 +74,16 @@ jobs:
                   raise SystemExit(f"{label}: authentication or network error (no credentials logged)")
               print(f"{label}: HTTP {response.status_code}", flush=True)
               if not response.ok:
-                  # Runner is public: never print response bodies or credentials.
+                  # Store only the Google error code/status/message privately, never a token or key.
+                  try:
+                      err = response.json().get("error", {})
+                      report = {"operation": label, "http_status": response.status_code,
+                          "code": err.get("code"), "status": err.get("status"),
+                          "message": err.get("message"),
+                          "reasons": [e.get("reason") for e in err.get("errors", []) if isinstance(e, dict)]}
+                  except (ValueError, AttributeError, TypeError):
+                      report = {"operation": label, "http_status": response.status_code}
+                  Path(os.environ["RUNNER_TEMP"], "mochi-play-validation.json").write_text(json.dumps(report, indent=2))
                   raise SystemExit(f"{label} failed; no further release operations attempted")
               return response
 
@@ -128,9 +138,12 @@ jobs:
                       if not any(str(code) in r.get("versionCodes", []) and r.get("status") == "completed" for r in staged.get("releases", [])):
                           raise SystemExit("Play did not confirm the expected staged release")
                       req("POST", f"{base}/{edit}:validate", "Validate production edit")
-                      req("POST", f"{base}/{edit}:commit", "Commit production edit", params={"changesNotSentForReview": "false"})
-                      committed = True
-                      print("PLAY COMMIT ACCEPTED: MochiKaraoke 1.0.5 (7) submitted to production; review/publishing status remains subject to Play.")
+                      if mode == "diagnose":
+                          print("Validation now passed. Diagnostic run will discard the edit without publishing.")
+                      else:
+                          req("POST", f"{base}/{edit}:commit", "Commit production edit", params={"changesNotSentForReview": "false"})
+                          committed = True
+                          print("PLAY COMMIT ACCEPTED: MochiKaraoke 1.0.5 (7) submitted to production; review/publishing status remains subject to Play.")
           finally:
               if not committed:
                   req("DELETE", f"{base}/{edit}", "Discard uncommitted edit")
@@ -144,3 +157,19 @@ jobs:
               finally:
                   req("DELETE", f"{base}/{check}", "Discard verification edit")
           PY
+      - name: Store Play API validation diagnostic in private vault
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          REPORT="$RUNNER_TEMP/mochi-play-validation.json"
+          test -f "$REPORT" || exit 0
+          TAG=mochikaraoke-play-validation-1.0.5
+          VAULT=ntropey/revisited-builds-private
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "$VAULT" --notes-file "$REPORT" >/dev/null
+          else
+            gh release create "$TAG" -R "$VAULT" --title "MochiKaraoke 1.0.5 Play validation diagnostic" --notes-file "$REPORT" >/dev/null
+          fi
+          echo "Private Play validation diagnostic saved (no credentials included)."
