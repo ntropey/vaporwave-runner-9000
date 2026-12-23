@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      RELEASE_MODE: diagnose
+      RELEASE_MODE: draft
       EXPECTED_SHA256: a3c3bfce59834b473d3083c519a1bcd6e31f769317f63bc281fa1805eeeab731
       EXPECTED_CODE: '7'
       PACKAGE: com.revisitedlabs.mochikaraoke
@@ -64,7 +64,8 @@ jobs:
           digest = os.environ["EXPECTED_SHA256"]
           version = os.environ["VERSION_NAME"]
           mode = os.environ["RELEASE_MODE"]
-          publish = mode in ("publish", "diagnose")
+          publish = mode in ("publish", "diagnose", "draft")
+          release_status = "draft" if mode == "draft" else "completed"
           base = f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{package}/edits"
           upload_base = f"https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/{package}/edits"
           def req(method, url, label, **kwargs):
@@ -131,19 +132,19 @@ jobs:
                           if int(result.get("versionCode", -1)) != code or result.get("sha256", "").lower() != digest:
                               raise SystemExit("Play did not confirm the exact expected bundle hash and version code")
                       body = {"track": "production", "releases": [{
-                          "name": f"MochiKaraoke {version}", "versionCodes": [str(code)], "status": "completed",
+                          "name": f"MochiKaraoke {version}", "versionCodes": [str(code)], "status": release_status,
                           "releaseNotes": [{"language": lang, "text": "Smaller initial download, improved audio processing, playback synchronization and reliability."}]
                       }]}
                       staged = req("PUT", f"{base}/{edit}/tracks/production", "Stage production release", json=body).json()
-                      if not any(str(code) in r.get("versionCodes", []) and r.get("status") == "completed" for r in staged.get("releases", [])):
+                      if not any(str(code) in r.get("versionCodes", []) and r.get("status") == release_status for r in staged.get("releases", [])):
                           raise SystemExit("Play did not confirm the expected staged release")
                       req("POST", f"{base}/{edit}:validate", "Validate production edit")
                       if mode == "diagnose":
                           print("Validation now passed. Diagnostic run will discard the edit without publishing.")
                       else:
-                          req("POST", f"{base}/{edit}:commit", "Commit production edit", params={"changesNotSentForReview": "false"})
+                          req("POST", f"{base}/{edit}:commit", "Commit production edit", params={"changesNotSentForReview": "true" if mode == "draft" else "false"})
                           committed = True
-                          print("PLAY COMMIT ACCEPTED: MochiKaraoke 1.0.5 (7) submitted to production; review/publishing status remains subject to Play.")
+                          print("PLAY DRAFT SAVED: MochiKaraoke 1.0.5 (7) is ready for manual production submission." if mode == "draft" else "PLAY COMMIT ACCEPTED: MochiKaraoke 1.0.5 (7) submitted to production; review/publishing status remains subject to Play.")
           finally:
               if not committed:
                   req("DELETE", f"{base}/{edit}", "Discard uncommitted edit")
@@ -151,9 +152,9 @@ jobs:
               check = req("POST", base, "Open verification edit", json={}).json()["id"]
               try:
                   track = req("GET", f"{base}/{check}/tracks/production", "Verify committed production track").json()
-                  if not any(str(code) in r.get("versionCodes", []) for r in track.get("releases", [])):
+                  if not any(str(code) in r.get("versionCodes", []) and r.get("status") == release_status for r in track.get("releases", [])):
                       raise SystemExit("Commit was accepted but version 7 was not visible in the verification edit")
-                  print("Production track verified: version code 7")
+                  print(f"Production track verified: version code 7, status={release_status}")
               finally:
                   req("DELETE", f"{base}/{check}", "Discard verification edit")
           PY
