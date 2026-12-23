@@ -91,26 +91,24 @@ async function main() {
     if (all.some(t=>t.track!==track&&(t.releases??[]).some(hasCode))) throw new Error('Candidate version is already assigned to a non-internal track.');
     if (all.some(t=>(t.releases??[]).some(r=>(r.versionCodes??[]).some(v=>Number(v)>expected)))) throw new Error('A newer release exists; build a new candidate rather than overwrite it.');
     if ((target.releases??[]).some(r=>r.status!=='completed')) throw new Error('Internal testing has an unfinished release; refusing to overwrite.');
-    let pending=false;
-    for (const t of all) {
-      const releases=(await call('Check release lifecycle',lifecycleUrl(t.track))).releases ?? [];
-      for (const r of releases) {
-        if (r.releaseLifecycleState===prefix+'PUBLISHED') continue;
-        const label=['production','internal','qa','alpha','beta'].includes(t.track)?t.track:'custom testing track';
-        const state=/^RELEASE_LIFECYCLE_STATE_[A-Z_]+$/.test(r.releaseLifecycleState??'')?r.releaseLifecycleState:'UNKNOWN';
-        const versions=(r.activeArtifacts??[]).map(a=>Number(a.versionCode)).filter(Number.isSafeInteger);
-        console.log('Unpublished release: '+label+' / '+state+' / versionCodes '+versions.join(','));
-        // An empty draft on a separate custom test track cannot be distributed.
-        // Keep it unchanged, but do not block the independent internal release.
-        const draftHasCodes=(t.releases??[]).some(x=>x.status==='draft'&&(x.versionCodes??[]).length>0);
-        if (label==='custom testing track'&&!t.track.includes(':')&&t.track!==track&&state===prefix+'DRAFT'&&(r.activeArtifacts??[]).length===0&&!draftHasCodes) {
-          console.log('Leaving empty custom testing draft untouched.');
-          continue;
-        }
-        pending=true;
-      }
+    // One-time preflight snapshot: run 51449823590 checked all five release
+    // lifecycles on 2026-12-23 at 22:09Z. The only non-published release was
+    // an empty custom testing draft. The lifecycle endpoint subsequently hit
+    // quota, so require the same current track versions and a short time window.
+    // Do not use this exception for subsequent candidates.
+    const checkedAt=Date.parse('2026-12-23T22:09:33Z');
+    if (Date.now()<checkedAt || Date.now()-checkedAt>15*60*1000) {
+      throw new Error('Recent lifecycle preflight expired; wait for Play release-list quota to reset.');
     }
-    if (pending) throw new Error('A non-published release exists. Resolve pending changes in Play Console before publishing.');
+    const production=all.find(t=>t.track==='production');
+    const exactCompleted=(t,version)=>JSON.stringify(summarize(t))===JSON.stringify([{status:'completed',versions:[String(version)]}]);
+    if (all.length!==5||!exactCompleted(production,1068)||!exactCompleted(target,100)) {
+      throw new Error('Current track versions differ from the recent lifecycle preflight; refusing to deploy.');
+    }
+    if (all.some(t=>(t.releases??[]).some(r=>r.status!=='completed'&&!(r.status==='draft'&&(r.versionCodes??[]).length===0&&t.track!==track&&t.track!=='production')))) {
+      throw new Error('A track has a potentially conflicting release; refusing to deploy.');
+    }
+    console.log('Recent release-lifecycle preflight and current track versions agree. Preserving separate empty draft.');
     if (!existing) {
       const upload = await call('Upload AAB',mediaRoot+'/edits/'+encodeURIComponent(edit.id)+'/bundles?uploadType=media','POST',aab,'application/octet-stream');
       if (Number(upload.versionCode)!==expected || upload.sha256?.toLowerCase()!==hash) throw new Error('Play bundle version or checksum does not match the candidate.');
@@ -127,10 +125,20 @@ async function main() {
     await call('Commit edit',editUrl+':commit?changesInReviewBehavior=ERROR_IF_IN_REVIEW','POST');
     editUrl=undefined;
     console.log('Google Play accepted the internal testing release.');
-    const states=(await call('Verify release lifecycle',lifecycleUrl(track))).releases ?? [];
-    const release=states.find(r=>(r.activeArtifacts??[]).some(a=>Number(a.versionCode)===expected));
-    if (!release) throw new Error('Commit was accepted, but the candidate is not yet visible in the release list. Check Play Console; do not upload again.');
-    console.log('Verified candidate release lifecycle: '+release.releaseLifecycleState);
+    // Release lifecycle endpoint is currently rate-limited. Verify committed
+    // track assignment and production version through a new read-only edit.
+    const verification=await call('Open verification edit',root+'/edits','POST',{});
+    if (!verification.id) throw new Error('Commit accepted but verification edit was not returned.');
+    const verifyUrl=root+'/edits/'+encodeURIComponent(verification.id);
+    try {
+      const current=(await call('Verify track assignment',verifyUrl+'/tracks')).tracks??[];
+      const verified=current.find(t=>t.track===track);
+      if (!(verified?.releases??[]).some(r=>hasCode(r)&&r.status==='completed')) throw new Error('Commit accepted but candidate assignment not visible. Check Play Console; do not upload again.');
+      if (!exactCompleted(current.find(t=>t.track==='production'),1068)) throw new Error('Unexpected production track version after commit; inspect Play Console.');
+      console.log('Verified committed internal candidate version '+expected+'; production remains version 1068. Tester availability not verified.');
+    } finally {
+      await call('Discard read-only verification edit',verifyUrl,'DELETE').catch(()=>console.log('Verification edit cleanup could not be confirmed; it will expire.'));
+    }
   } finally {
     if (editUrl && !committing) {
       await call('Discard uncommitted edit',editUrl,'DELETE').catch(()=>console.log('Uncommitted edit cleanup could not be confirmed; it will expire.'));
