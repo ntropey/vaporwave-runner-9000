@@ -96,11 +96,18 @@ async function main() {
       const releases=(await call('Check release lifecycle',lifecycleUrl(t.track))).releases ?? [];
       for (const r of releases) {
         if (r.releaseLifecycleState===prefix+'PUBLISHED') continue;
-        pending=true;
         const label=['production','internal','qa','alpha','beta'].includes(t.track)?t.track:'custom testing track';
         const state=/^RELEASE_LIFECYCLE_STATE_[A-Z_]+$/.test(r.releaseLifecycleState??'')?r.releaseLifecycleState:'UNKNOWN';
         const versions=(r.activeArtifacts??[]).map(a=>Number(a.versionCode)).filter(Number.isSafeInteger);
         console.log('Unpublished release: '+label+' / '+state+' / versionCodes '+versions.join(','));
+        // An empty draft on a separate custom test track cannot be distributed.
+        // Keep it unchanged, but do not block the independent internal release.
+        const draftHasCodes=(t.releases??[]).some(x=>x.status==='draft'&&(x.versionCodes??[]).length>0);
+        if (label==='custom testing track'&&!t.track.includes(':')&&t.track!==track&&state===prefix+'DRAFT'&&(r.activeArtifacts??[]).length===0&&!draftHasCodes) {
+          console.log('Leaving empty custom testing draft untouched.');
+          continue;
+        }
+        pending=true;
       }
     }
     if (pending) throw new Error('A non-published release exists. Resolve pending changes in Play Console before publishing.');
