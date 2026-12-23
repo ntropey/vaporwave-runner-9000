@@ -13,6 +13,7 @@ on:
           - 'stem-studio'
           - 'gatitasing'
           - 'dolce-colore'
+          - 'mochikaraoke'
       branch:
         description: 'Git branch of target repository'
         required: true
@@ -63,6 +64,12 @@ jobs:
               echo "android_dir=android" >> "$GITHUB_OUTPUT"
               echo "aab_path=app_src/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
               echo "artifact_name=dolce-colore-android-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            "mochikaraoke")
+              echo "repo=ntropey/stem-studio" >> "$GITHUB_OUTPUT"
+              echo "android_dir=Apps/MochiKaraoke/app/android" >> "$GITHUB_OUTPUT"
+              echo "aab_path=app_src/Apps/MochiKaraoke/app/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=mochikaraoke-android-aab" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Unknown target_app: $APP" >&2
@@ -120,6 +127,15 @@ jobs:
           gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D app_src/weights -R ntropey/stem-studio
           ls -lh app_src/weights/htdemucs_fp16weights_pruned.onnx
 
+      - name: Download On-Device Model Weights (MochiKaraoke)
+        if: inputs.target_app == 'mochikaraoke'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          mkdir -p app_src/Apps/MochiKaraoke/app/weights
+          gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D app_src/Apps/MochiKaraoke/app/weights -R ntropey/stem-studio
+          ls -lh app_src/Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx
+
       - name: Prepare On-Device Model Weights (Dolce Colore)
         if: inputs.target_app == 'dolce-colore'
         run: |
@@ -149,6 +165,14 @@ jobs:
         run: |
           cd app_src/frontend
           npm ci || npm install
+          npm run build
+          npx cap sync android
+
+      - name: Build web assets and sync Capacitor Android (MochiKaraoke)
+        if: inputs.target_app == 'mochikaraoke'
+        run: |
+          cd app_src/Apps/MochiKaraoke/app
+          npm install --no-audit --no-fund
           npm run build
           npx cap sync android
 
@@ -191,6 +215,16 @@ jobs:
               echo -n "$DOLCE_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
               echo "keystore_mode=dolce" >> "$GITHUB_OUTPUT"
               echo "Restored DOLCE_COLORE_ANDROID_KEYSTORE_BASE64."
+              ;;
+            "mochikaraoke")
+              if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+                echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
+                exit 1
+              fi
+              mkdir -p app_src/Apps/MochiKaraoke/app/android/app
+              echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app_src/Apps/MochiKaraoke/app/android/app/release.keystore
+              echo "keystore_mode=default" >> "$GITHUB_OUTPUT"
+              echo "Restored ANDROID_KEYSTORE_BASE64 for MochiKaraoke."
               ;;
             *)
               if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
@@ -243,6 +277,20 @@ jobs:
           fi
           export KEYSTORE_FILE="app/release.keystore"
           cd app_src/android
+          chmod +x gradlew
+          ./gradlew :app:bundleRelease --no-daemon
+
+      - name: Build signed release bundle (MochiKaraoke)
+        if: inputs.target_app == 'mochikaraoke'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          export KEY_ALIAS="android"
+          export KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          export KEYSTORE_FILE="app/release.keystore"
+          cd app_src/Apps/MochiKaraoke/app/android
           chmod +x gradlew
           ./gradlew :app:bundleRelease --no-daemon
 
