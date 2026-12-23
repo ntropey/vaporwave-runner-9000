@@ -1,6 +1,10 @@
 name: Vaporwave Runner 9000 - Android AAB Builder
 
 on:
+  # Isolated one-shot release-candidate build. Main workflow remains unchanged.
+  push:
+    branches: ['build/logisim-stability-1.3.4-rc1']
+    paths: ['.github/workflows/build-android.yml']
   workflow_dispatch:
     inputs:
       target_app:
@@ -29,14 +33,14 @@ on:
 
 jobs:
   build-aab:
-    name: Build & Sign Android AAB (${{ inputs.target_app }})
+    name: Build & Sign Android AAB (${{ (inputs.target_app || 'logisim-lite') }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - name: Resolve Target App Configuration
         id: config
         run: |
-          APP="${{ inputs.target_app }}"
+          APP="${{ (inputs.target_app || 'logisim-lite') }}"
           case "$APP" in
             "logisim-lite")
               echo "repo=ntropey/logisim_revisited" >> "$GITHUB_OUTPUT"
@@ -83,7 +87,7 @@ jobs:
           node-version: 24
 
       - name: Set up pnpm
-        if: inputs.target_app == 'logisim-lite'
+        if: (inputs.target_app || 'logisim-lite') == 'logisim-lite'
         uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -97,15 +101,21 @@ jobs:
       - name: Clone app repository
         env:
           REPO: ${{ steps.config.outputs.repo }}
-          BRANCH: ${{ inputs.branch }}
+          BRANCH: ${{ (inputs.branch || 'fix/android-store-stability') }}
         run: |
           git clone --depth 1 --branch "$BRANCH" "https://x-access-token:${{ secrets.GH_PAT }}@github.com/$REPO.git" app_src
+
+      - name: Verify exact Logic Sim release-candidate revision
+        if: github.event_name == 'push'
+        run: |
+          test "$(git -C app_src rev-parse HEAD)" = "70f5d2a5708f52acbcfea5362cd3213af60cbf45"
+          git -C app_src log -1 --format='%h %s'
 
       - name: Apply version overrides
         env:
           ANDROID_DIR: ${{ steps.config.outputs.android_dir }}
           VERSION_CODE: ${{ inputs.version_code }}
-          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_NAME: ${{ (inputs.version_name || '1.3.4') }}
         run: |
           cd "app_src/$ANDROID_DIR/app"
           if [ -z "$VERSION_CODE" ]; then
@@ -119,7 +129,7 @@ jobs:
           grep -n "versionCode\|versionName" build.gradle
 
       - name: Download On-Device Model Weights (Stem Studio)
-        if: inputs.target_app == 'stem-studio'
+        if: (inputs.target_app || 'logisim-lite') == 'stem-studio'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
@@ -128,7 +138,7 @@ jobs:
           ls -lh app_src/weights/htdemucs_fp16weights_pruned.onnx
 
       - name: Download On-Device Model Weights (MochiKaraoke)
-        if: inputs.target_app == 'mochikaraoke'
+        if: (inputs.target_app || 'logisim-lite') == 'mochikaraoke'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
@@ -137,7 +147,7 @@ jobs:
           ls -lh app_src/Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx
 
       - name: Prepare On-Device Model Weights (Dolce Colore)
-        if: inputs.target_app == 'dolce-colore'
+        if: (inputs.target_app || 'logisim-lite') == 'dolce-colore'
         run: |
           mkdir -p app_src/models app_src/weights
           echo "Downloading DDColor tiny FP16 source model..."
@@ -152,16 +162,18 @@ jobs:
           ls -lh app_src/weights/ddcolor-tiny-mobile.onnx
 
       - name: Build web assets and sync Capacitor Android (LogicSim)
-        if: inputs.target_app == 'logisim-lite'
+        if: (inputs.target_app || 'logisim-lite') == 'logisim-lite'
         run: |
           cd app_src
-          pnpm install
-          pnpm --filter @logisim/app build
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          VITE_EDITION=lite pnpm --filter @logisim/app build
           cd packages/app
           npx cap sync android
 
       - name: Build web assets and sync Capacitor Android (Stem Studio / Dolce Colore)
-        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
+        if: (inputs.target_app || 'logisim-lite') == 'stem-studio' || (inputs.target_app || 'logisim-lite') == 'dolce-colore'
         run: |
           cd app_src/frontend
           npm ci || npm install
@@ -169,7 +181,7 @@ jobs:
           npx cap sync android
 
       - name: Build web assets and sync Capacitor Android (MochiKaraoke)
-        if: inputs.target_app == 'mochikaraoke'
+        if: (inputs.target_app || 'logisim-lite') == 'mochikaraoke'
         run: |
           cd app_src/Apps/MochiKaraoke/app
           npm install --no-audit --no-fund
@@ -177,7 +189,7 @@ jobs:
           npx cap sync android
 
       - name: Run Android Engine Unit Tests (Stem Studio / Dolce Colore)
-        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
+        if: (inputs.target_app || 'logisim-lite') == 'stem-studio' || (inputs.target_app || 'logisim-lite') == 'dolce-colore'
         run: |
           cd app_src/android
           chmod +x gradlew
@@ -186,7 +198,7 @@ jobs:
       - name: Restore upload keystore
         id: keystore
         env:
-          TARGET_APP: ${{ inputs.target_app }}
+          TARGET_APP: ${{ (inputs.target_app || 'logisim-lite') }}
           STEM_KEYSTORE_BASE64: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_BASE64 }}
           STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
           STEM_KEY_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEY_PASSWORD }}
@@ -238,7 +250,7 @@ jobs:
           esac
 
       - name: Build signed release bundle (LogicSim)
-        if: inputs.target_app == 'logisim-lite'
+        if: (inputs.target_app || 'logisim-lite') == 'logisim-lite'
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/upload.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -250,7 +262,7 @@ jobs:
           ./gradlew bundleRelease --no-daemon
 
       - name: Build signed release bundle (Stem Studio / Dolce Colore)
-        if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
+        if: (inputs.target_app || 'logisim-lite') == 'stem-studio' || (inputs.target_app || 'logisim-lite') == 'dolce-colore'
         env:
           KEYSTORE_MODE: ${{ steps.keystore.outputs.keystore_mode }}
           STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
@@ -281,7 +293,7 @@ jobs:
           ./gradlew :app:bundleRelease --no-daemon
 
       - name: Build signed release bundle (MochiKaraoke)
-        if: inputs.target_app == 'mochikaraoke'
+        if: (inputs.target_app || 'logisim-lite') == 'mochikaraoke'
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -295,17 +307,17 @@ jobs:
           ./gradlew :app:bundleRelease --no-daemon
 
       - name: Gatita Sing Android port pending
-        if: inputs.target_app == 'gatitasing'
+        if: (inputs.target_app || 'logisim-lite') == 'gatitasing'
         run: |
           echo "Gatita Sing is iOS-only in v1 (feat/gatita-sing-v3 on stem-studio)."
           echo "Android port is scheduled for a later phase; no AAB is produced for this target."
           exit 0
 
       - name: Verify signature
-        if: inputs.target_app != 'gatitasing'
+        if: (inputs.target_app || 'logisim-lite') != 'gatitasing'
         env:
           AAB: ${{ steps.config.outputs.aab_path }}
-          TARGET_APP: ${{ inputs.target_app }}
+          TARGET_APP: ${{ (inputs.target_app || 'logisim-lite') }}
         run: |
           jarsigner -verify "$AAB" | head -1
           CERT_INFO=$(keytool -printcert -jarfile "$AAB")
@@ -319,14 +331,14 @@ jobs:
           fi
 
       - name: Upload AAB to Private Vault
-        if: inputs.target_app != 'gatitasing'
+        if: (inputs.target_app || 'logisim-lite') != 'gatitasing'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           REPO: ${{ steps.config.outputs.repo }}
-          BRANCH: ${{ inputs.branch }}
+          BRANCH: ${{ (inputs.branch || 'fix/android-store-stability') }}
           AAB_PATH: ${{ steps.config.outputs.aab_path }}
           ASSET_NAME: ${{ steps.config.outputs.artifact_name }}.aab
-          TAG: ${{ inputs.target_app }}-android
+          TAG: ${{ github.event_name == 'push' && 'logisim-lite-android-1.3.4-rc1' || format('{0}-android', inputs.target_app) }}
         run: |
           set -euo pipefail
           VAULT="ntropey/revisited-builds-private"
