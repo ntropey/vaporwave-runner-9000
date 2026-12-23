@@ -2,7 +2,7 @@ import { createHash, createSign } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 const pkg = 'com.revisitedlabs.logisim';
-const track = 'qa';
+const internalTrackIds = new Set(['qa','internal']);
 const expected = 1096;
 const hash = '66c651b971dd73d78aa96640efa7f2795c89fa026829b74051907088eb72d074';
 const root = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/' + pkg;
@@ -67,10 +67,14 @@ async function main() {
     const edit = await call('Create edit',root+'/edits','POST',{});
     if (!edit.id) throw new Error('Play did not return an edit ID.');
     editUrl = root+'/edits/'+encodeURIComponent(edit.id);
-    const encodedTrack=encodeURIComponent(track);
     const all = (await call('List tracks',editUrl+'/tracks')).tracks ?? [];
-    const target = all.find(t=>t.track===track);
-    if (!target) throw new Error('The existing internal testing track (qa) was not returned. Configure it in Play Console.');
+    const matches = all.filter(t=>internalTrackIds.has(t.track));
+    console.log('Track discovery: '+all.length+' tracks; '+matches.length+' exact internal-testing matches.');
+    if (matches.length !== 1) throw new Error('Internal testing requires exactly one existing qa/internal track. Check Play Console.');
+    const target=matches[0];
+    const track=target.track;
+    const encodedTrack=encodeURIComponent(track);
+    console.log('Internal testing track identifier: '+track);
     console.log('Production release versions: '+JSON.stringify(summarize(all.find(t=>t.track==='production'))));
     console.log('Internal testing versions: '+JSON.stringify(summarize(target)));
     const bundles = (await call('List bundles',editUrl+'/bundles')).bundles ?? [];
