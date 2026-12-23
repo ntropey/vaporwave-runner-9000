@@ -217,14 +217,14 @@ jobs:
               echo "Restored DOLCE_COLORE_ANDROID_KEYSTORE_BASE64."
               ;;
             "mochikaraoke")
-              if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-                echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
+              if [ -z "$STEM_KEYSTORE_BASE64" ] || [ -z "$STEM_KEYSTORE_PASSWORD" ]; then
+                echo "::error::Missing STEM_STUDIO_ANDROID_KEYSTORE_BASE64 or STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD secrets."
                 exit 1
               fi
               mkdir -p app_src/Apps/MochiKaraoke/app/android/app
-              echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app_src/Apps/MochiKaraoke/app/android/app/release.keystore
-              echo "keystore_mode=default" >> "$GITHUB_OUTPUT"
-              echo "Restored ANDROID_KEYSTORE_BASE64 for MochiKaraoke."
+              echo -n "$STEM_KEYSTORE_BASE64" | base64 --decode > app_src/Apps/MochiKaraoke/app/android/app/release.keystore
+              echo "keystore_mode=stem" >> "$GITHUB_OUTPUT"
+              echo "Restored STEM_STUDIO_ANDROID_KEYSTORE_BASE64 for MochiKaraoke."
               ;;
             *)
               if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
@@ -283,12 +283,13 @@ jobs:
       - name: Build signed release bundle (MochiKaraoke)
         if: inputs.target_app == 'mochikaraoke'
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          STEM_KEYSTORE_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEYSTORE_PASSWORD }}
+          STEM_KEY_ALIAS: ${{ secrets.STEM_STUDIO_ANDROID_KEY_ALIAS }}
+          STEM_KEY_PASSWORD: ${{ secrets.STEM_STUDIO_ANDROID_KEY_PASSWORD }}
         run: |
-          export KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
-          export KEY_ALIAS="android"
-          export KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          export KEYSTORE_PASSWORD="$STEM_KEYSTORE_PASSWORD"
+          export KEY_ALIAS="${STEM_KEY_ALIAS:-android}"
+          export KEY_PASSWORD="${STEM_KEY_PASSWORD:-$STEM_KEYSTORE_PASSWORD}"
           export KEYSTORE_FILE="app/release.keystore"
           cd app_src/Apps/MochiKaraoke/app/android
           chmod +x gradlew
@@ -310,10 +311,10 @@ jobs:
           jarsigner -verify "$AAB" | head -1
           CERT_INFO=$(keytool -printcert -jarfile "$AAB")
           echo "$CERT_INFO" | grep -E "SHA1:|SHA256:"
-          if [ "$TARGET_APP" = "stem-studio" ]; then
+          if [ "$TARGET_APP" = "stem-studio" ] || [ "$TARGET_APP" = "mochikaraoke" ]; then
             EXPECTED_SHA1="E9:1A:9B:65:F5:FB:D2:AA:DA:CA:70:98:91:69:C3:7A:08:8B:1C:F3"
             if ! echo "$CERT_INFO" | grep -q "SHA1: ${EXPECTED_SHA1}"; then
-              echo "::error::Stem Studio AAB signed with unexpected certificate (expected SHA1: ${EXPECTED_SHA1})."
+              echo "::error::${TARGET_APP} AAB signed with unexpected certificate (expected SHA1: ${EXPECTED_SHA1})."
               exit 1
             fi
           fi
