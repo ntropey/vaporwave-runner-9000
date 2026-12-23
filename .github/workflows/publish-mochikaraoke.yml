@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      RELEASE_MODE: preflight
+      RELEASE_MODE: publish
       EXPECTED_SHA256: a3c3bfce59834b473d3083c519a1bcd6e31f769317f63bc281fa1805eeeab731
       EXPECTED_CODE: '7'
       PACKAGE: com.revisitedlabs.mochikaraoke
