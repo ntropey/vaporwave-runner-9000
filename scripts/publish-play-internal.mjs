@@ -91,12 +91,19 @@ async function main() {
     if (all.some(t=>t.track!==track&&(t.releases??[]).some(hasCode))) throw new Error('Candidate version is already assigned to a non-internal track.');
     if (all.some(t=>(t.releases??[]).some(r=>(r.versionCodes??[]).some(v=>Number(v)>expected)))) throw new Error('A newer release exists; build a new candidate rather than overwrite it.');
     if ((target.releases??[]).some(r=>r.status!=='completed')) throw new Error('Internal testing has an unfinished release; refusing to overwrite.');
+    let pending=false;
     for (const t of all) {
       const releases=(await call('Check release lifecycle',lifecycleUrl(t.track))).releases ?? [];
-      if (releases.some(r=>r.releaseLifecycleState!==prefix+'PUBLISHED')) {
-        throw new Error('A non-published release exists. Resolve pending changes in Play Console before publishing.');
+      for (const r of releases) {
+        if (r.releaseLifecycleState===prefix+'PUBLISHED') continue;
+        pending=true;
+        const label=['production','internal','qa','alpha','beta'].includes(t.track)?t.track:'custom testing track';
+        const state=/^RELEASE_LIFECYCLE_STATE_[A-Z_]+$/.test(r.releaseLifecycleState??'')?r.releaseLifecycleState:'UNKNOWN';
+        const versions=(r.activeArtifacts??[]).map(a=>Number(a.versionCode)).filter(Number.isSafeInteger);
+        console.log('Unpublished release: '+label+' / '+state+' / versionCodes '+versions.join(','));
       }
     }
+    if (pending) throw new Error('A non-published release exists. Resolve pending changes in Play Console before publishing.');
     if (!existing) {
       const upload = await call('Upload AAB',mediaRoot+'/edits/'+encodeURIComponent(edit.id)+'/bundles?uploadType=media','POST',aab,'application/octet-stream');
       if (Number(upload.versionCode)!==expected || upload.sha256?.toLowerCase()!==hash) throw new Error('Play bundle version or checksum does not match the candidate.');
