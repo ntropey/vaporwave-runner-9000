@@ -142,7 +142,7 @@ jobs:
                       if mode == "diagnose":
                           print("Validation now passed. Diagnostic run will discard the edit without publishing.")
                       else:
-                          req("POST", f"{base}/{edit}:commit", "Commit production edit", params={"changesNotSentForReview": "true" if mode == "draft" else "false"})
+                          req("POST", f"{base}/{edit}:commit", "Commit production edit")
                           committed = True
                           print("PLAY DRAFT SAVED: MochiKaraoke 1.0.5 (7) is ready for manual production submission." if mode == "draft" else "PLAY COMMIT ACCEPTED: MochiKaraoke 1.0.5 (7) submitted to production; review/publishing status remains subject to Play.")
           finally:
