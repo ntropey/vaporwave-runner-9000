@@ -136,6 +136,19 @@ jobs:
           gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D app_src/Apps/MochiKaraoke/app/weights -R ntropey/stem-studio
           ls -lh app_src/Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx
 
+      - name: Pre-render bundled demo (MochiKaraoke)
+        if: inputs.target_app == 'mochikaraoke'
+        run: |
+          if [ ! -f app_src/Apps/MochiKaraoke/tools/render_demo.py ]; then
+            echo "Legacy MochiKaraoke branch; no demo renderer."
+            exit 0
+          fi
+          python3 -m venv "$RUNNER_TEMP/mochi-demo-venv"
+          "$RUNNER_TEMP/mochi-demo-venv/bin/python" -m pip install --disable-pip-version-check "numpy<3" onnxruntime
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          cd app_src
+          "$RUNNER_TEMP/mochi-demo-venv/bin/python" Apps/MochiKaraoke/tools/render_demo.py --threads 4 --model Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx --source Apps/MochiKaraoke/app/android/app/src/main/assets/samples/demo.mp3 --output-dir Apps/MochiKaraoke/app/android/app/src/main/assets/samples
+
       - name: Prepare On-Device Model Weights (Dolce Colore)
         if: inputs.target_app == 'dolce-colore'
         run: |
@@ -175,6 +188,15 @@ jobs:
           npm install --no-audit --no-fund
           npm run build
           npx cap sync android
+
+      - name: Run Android Engine and UI Unit Tests (MochiKaraoke)
+        if: inputs.target_app == 'mochikaraoke'
+        run: |
+          cd app_src/Apps/MochiKaraoke/app
+          npm run test --if-present
+          cd android
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Run Android Engine Unit Tests (Stem Studio / Dolce Colore)
         if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
@@ -293,6 +315,21 @@ jobs:
           cd app_src/Apps/MochiKaraoke/app/android
           chmod +x gradlew
           ./gradlew :app:bundleRelease --no-daemon
+
+      - name: Audit Android bundle size and model delivery (MochiKaraoke)
+        if: inputs.target_app == 'mochikaraoke'
+        env:
+          AAB: ${{ steps.config.outputs.aab_path }}
+        run: |
+          set -euo pipefail
+          if [ ! -f app_src/Apps/MochiKaraoke/tools/audit_aab.py ]; then
+            echo "Legacy MochiKaraoke branch; no asset-pack audit."
+            exit 0
+          fi
+          echo '### MochiKaraoke Android bundle audit' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          python3 app_src/Apps/MochiKaraoke/tools/audit_aab.py "$AAB" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Gatita Sing Android port pending
         if: inputs.target_app == 'gatitasing'
