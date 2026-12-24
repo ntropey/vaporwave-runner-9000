@@ -55,8 +55,10 @@ jobs:
       - name: Verify live privacy and support pages
         run: |
           set -euo pipefail
-          curl -fsSL --max-time 20 https://revisitedlabs.com/privacy | grep -q 'MochiKaraoke Privacy Policy'
-          curl -fsSL --max-time 20 https://revisitedlabs.com/support | grep -q 'MochiKaraoke Support'
+          curl -fsSL --max-time 20 https://revisitedlabs.com/privacy -o "$RUNNER_TEMP/privacy.html"
+          grep -q 'MochiKaraoke Privacy Policy' "$RUNNER_TEMP/privacy.html"
+          curl -fsSL --max-time 20 https://revisitedlabs.com/support -o "$RUNNER_TEMP/support.html"
+          grep -q 'MochiKaraoke Support' "$RUNNER_TEMP/support.html"
           echo "Live privacy and support pages verified."
 
       - name: Upload and roll out 1.0.8 (10) to Google Play production
