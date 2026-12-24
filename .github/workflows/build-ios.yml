@@ -512,6 +512,34 @@ jobs:
           IPA=$(ls "$RUNNER_TEMP"/build/*.ipa | head -1)
           [ "$IPA" = "$RUNNER_TEMP/build/App.ipa" ] || mv "$IPA" "$RUNNER_TEMP/build/App.ipa"
 
+      - name: Upload signed IPA artifact (MochiKaraoke)
+        if: inputs.target_app == 'mochikaraoke'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mochikaraoke-ios-ipa
+          path: ${{ runner.temp }}/build/App.ipa
+          if-no-files-found: error
+
+      - name: Upload signed IPA to Private Vault (MochiKaraoke)
+        if: inputs.target_app == 'mochikaraoke'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          TAG="mochikaraoke-ios"
+          ASSET="MochiKaraoke-ios-unsigned.ipa"
+          STAGE="$RUNNER_TEMP/$ASSET"
+          cp "$RUNNER_TEMP/build/App.ipa" "$STAGE"
+          NOTES="Built from \`ntropey/stem-studio\` (\`${{ inputs.branch }}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "$STAGE"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "$STAGE"
+          fi
+          echo "Uploaded signed IPA to private vault release: $TAG"
+
       - name: Upload IPA to App Store Connect / TestFlight
         env:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.KEY_ID }}
