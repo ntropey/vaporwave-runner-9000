@@ -1,0 +1,135 @@
+name: MochiKaraoke iOS App Store Screenshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Git branch of stem-studio'
+        required: true
+        default: 'feat/mochikaraoke'
+
+jobs:
+  screenshots:
+    name: Build simulator app and capture iPhone/iPad screenshots
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: Select Newest Xcode
+        run: |
+          XCODE_APP=$(python3 - <<'PY'
+          import glob, re
+          apps = [p for p in glob.glob('/Applications/Xcode*.app') if p != '/Applications/Xcode.app']
+          def key(path):
+              m = re.search(r'Xcode[_-](\d+(?:\.\d+)*)', path)
+              return tuple(int(part) for part in m.group(1).split('.')) if m else (0,)
+          print(max(apps, key=key) if apps else '/Applications/Xcode.app')
+          PY
+          )
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Clone app repository
+        run: |
+          git clone --depth 1 --branch "${{ inputs.branch }}" \
+            "https://x-access-token:${{ secrets.GH_PAT }}@github.com/ntropey/stem-studio.git" app_src
+
+      - name: Prepare demo assets and build web bundle
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          cd app_src
+          if [ ! -f Apps/MochiKaraoke/app/android/app/src/main/assets/samples/demo.mp3 ]; then
+            echo "Missing demo.mp3 in repository" >&2
+            exit 1
+          fi
+          mkdir -p Apps/MochiKaraoke/app/weights
+          gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" \
+            -D Apps/MochiKaraoke/app/weights -R ntropey/stem-studio
+          if ! command -v ffmpeg >/dev/null 2>&1; then brew install ffmpeg; fi
+          python3 -m venv "$RUNNER_TEMP/mochi-venv"
+          "$RUNNER_TEMP/mochi-venv/bin/python" -m pip install --quiet --disable-pip-version-check numpy onnxruntime
+          "$RUNNER_TEMP/mochi-venv/bin/python" Apps/MochiKaraoke/tools/render_demo.py \
+            --model Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx \
+            --source Apps/MochiKaraoke/app/android/app/src/main/assets/samples/demo.mp3 \
+            --output-dir Apps/MochiKaraoke/app/ios/App/App/samples
+          cd Apps/MochiKaraoke/app
+          npm install --no-audit --no-fund
+          npm run build
+          npx cap sync ios
+
+      - name: Build simulator app
+        run: |
+          set -euo pipefail
+          cd app_src/Apps/MochiKaraoke/app/ios/App
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -derivedDataPath "$RUNNER_TEMP/sim" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Capture iPhone and iPad screenshots
+        run: |
+          set -euo pipefail
+          cd app_src
+          mkdir -p screenshots
+          APP_PATH="$RUNNER_TEMP/sim/Build/Products/Debug-iphonesimulator/App.app"
+          test -d "$APP_PATH"
+          python3 - <<'PY' > "$RUNNER_TEMP/devices.txt"
+          import json, subprocess
+          types = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', '-j', 'devicetypes']))['devicetypes']
+          runtimes = [r for r in json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', '-j', 'runtimes']))['runtimes']
+                      if r.get('isAvailable') and r.get('identifier', '').startswith('com.apple.CoreSimulator.SimRuntime.iOS')]
+          runtimes.sort(key=lambda r: tuple(int(x) for x in str(r.get('version', '0')).split('.') if x.isdigit()))
+          runtime = runtimes[-1]['identifier']
+          def pick(pred, fallback):
+              for t in types:
+                  if pred(t['name']):
+                      return t['identifier']
+              return next(t['identifier'] for t in types if fallback(t['name']))
+          iphone = pick(
+              lambda n: 'iPhone' in n and ('Pro Max' in n or 'Plus' in n),
+              lambda n: 'iPhone' in n,
+          )
+          ipad = pick(
+              lambda n: 'iPad' in n and 'Pro' in n and ('13' in n or '12.9' in n),
+              lambda n: 'iPad' in n and 'Pro' in n,
+          )
+          print(f'iphone|{iphone}|{runtime}')
+          print(f'ipad|{ipad}|{runtime}')
+          PY
+          cat "$RUNNER_TEMP/devices.txt"
+          while IFS='|' read -r key type runtime; do
+            udid=$(xcrun simctl create "Mochi Shot $key" "$type" "$runtime")
+            xcrun simctl boot "$udid" || true
+            xcrun simctl bootstatus "$udid" -b
+            xcrun simctl status_bar "$udid" override \
+              --time '9:41' --batteryState charged --batteryLevel 100 \
+              --wifiBars 3 --cellularBars 4 || true
+            xcrun simctl install "$udid" "$APP_PATH"
+            for mode in home demo unlock settings; do
+              xcrun simctl terminate "$udid" com.revisitedlabs.mochikaraoke >/dev/null 2>&1 || true
+              SIMCTL_CHILD_MOCHI_SCREENSHOT="$mode" \
+                xcrun simctl launch "$udid" com.revisitedlabs.mochikaraoke >/dev/null
+              if [ "$mode" = "demo" ]; then sleep 10; else sleep 4; fi
+              xcrun simctl io "$udid" screenshot "screenshots/${key}_${mode}.png"
+            done
+            xcrun simctl shutdown "$udid" || true
+          done < "$RUNNER_TEMP/devices.txt"
+          ls -lh screenshots
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: mochikaraoke-ios-screenshots
+          path: app_src/screenshots/*.png
+          if-no-files-found: error
