@@ -1,0 +1,188 @@
+name: MochiKaraoke 1.0.9 Play release
+
+on:
+  push:
+    branches: ['release/mochikaraoke-1.0.9']
+    paths: ['.github/workflows/publish-mochikaraoke.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-release-com.revisitedlabs.mochikaraoke
+  cancel-in-progress: false
+
+jobs:
+  play-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      RELEASE_MODE: draft
+      EXPECTED_BUILD_RUN: '51661593283'
+      EXPECTED_CODE: '11'
+      PACKAGE: com.revisitedlabs.mochikaraoke
+      VERSION_NAME: '1.0.9'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install publisher API client
+        run: python -m pip install --quiet 'google-auth[requests]' requests
+      - name: Wait for the signed 1.0.9 candidate
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: gh run watch "$EXPECTED_BUILD_RUN" -R ntropey/vaporwave-runner-9000 --exit-status --interval 15
+      - name: Download and verify the exact signed bundle from private vault
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo 'Private vault reader secret GH_PAT is missing'; exit 1; }
+          mkdir -p "$RUNNER_TEMP/mochi-release"
+          VAULT=ntropey/revisited-builds-private
+          RELEASE=mochikaraoke-android
+          NOTES=$(gh release view "$RELEASE" -R "$VAULT" --json body --jq .body)
+          [[ "$NOTES" == *"(ID ${EXPECTED_BUILD_RUN})"* ]] || { echo "Vault artifact does not belong to the expected build run; refusing upload"; exit 1; }
+          ASSET_ID=$(gh release view "$RELEASE" -R "$VAULT" --json assets --jq '.assets[] | select(.name == "mochikaraoke-android-aab.aab") | .id')
+          test -n "$ASSET_ID"
+          gh release download "$RELEASE" -R "$VAULT" -p mochikaraoke-android-aab.aab -D "$RUNNER_TEMP/mochi-release"
+          test "$ASSET_ID" = "$(gh release view "$RELEASE" -R "$VAULT" --json assets --jq '.assets[] | select(.name == "mochikaraoke-android-aab.aab") | .id')"
+          jarsigner -verify "$RUNNER_TEMP/mochi-release/mochikaraoke-android-aab.aab"
+          echo "EXPECTED_SHA256=$(sha256sum "$RUNNER_TEMP/mochi-release/mochikaraoke-android-aab.aab" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Verify Play release access, version and artifact
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python - <<'PY'
+          import base64, json, os, sys
+          from pathlib import Path
+          from google.auth.exceptions import GoogleAuthError
+          from google.auth.transport.requests import AuthorizedSession
+          from google.oauth2 import service_account
+
+          raw = os.environ.get("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON", "").strip()
+          if not raw:
+              raise SystemExit("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is missing in Vaporwave Runner")
+          try:
+              info = json.loads(raw if raw.startswith("{") else base64.b64decode(raw))
+              credentials = service_account.Credentials.from_service_account_info(
+                  info, scopes=["https://www.googleapis.com/auth/androidpublisher"])
+          except (ValueError, KeyError, GoogleAuthError):
+              raise SystemExit("The configured service account JSON could not be parsed")
+          del raw, info
+          session = AuthorizedSession(credentials)
+          package = os.environ["PACKAGE"]
+          code = int(os.environ["EXPECTED_CODE"])
+          digest = os.environ["EXPECTED_SHA256"]
+          version = os.environ["VERSION_NAME"]
+          mode = os.environ["RELEASE_MODE"]
+          publish = mode in ("publish", "diagnose", "draft")
+          release_status = "draft" if mode == "draft" else "completed"
+          base = f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{package}/edits"
+          upload_base = f"https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/{package}/edits"
+          def req(method, url, label, **kwargs):
+              try:
+                  response = session.request(method, url, timeout=kwargs.pop("timeout", 120), **kwargs)
+              except (GoogleAuthError, OSError):
+                  raise SystemExit(f"{label}: authentication or network error (no credentials logged)")
+              print(f"{label}: HTTP {response.status_code}", flush=True)
+              if not response.ok:
+                  # Store only the Google error code/status/message privately, never a token or key.
+                  try:
+                      err = response.json().get("error", {})
+                      report = {"operation": label, "http_status": response.status_code,
+                          "code": err.get("code"), "status": err.get("status"),
+                          "message": err.get("message"),
+                          "reasons": [e.get("reason") for e in err.get("errors", []) if isinstance(e, dict)]}
+                  except (ValueError, AttributeError, TypeError):
+                      report = {"operation": label, "http_status": response.status_code}
+                  Path(os.environ["RUNNER_TEMP"], "mochi-play-validation.json").write_text(json.dumps(report, indent=2))
+                  raise SystemExit(f"{label} failed; no further release operations attempted")
+              return response
+
+          edit = req("POST", base, "Open app-specific temporary edit", json={}).json()["id"]
+          committed = False
+          try:
+              tracks = req("GET", f"{base}/{edit}/tracks", "Read app release tracks").json().get("tracks", [])
+              current = [r for t in tracks for r in t.get("releases", [])]
+              highest = max((int(c) for r in current for c in r.get("versionCodes", [])), default=0)
+              print(f"Highest deployed track version code: {highest}")
+              prod = next((t for t in tracks if t.get("track") == "production"), None)
+              if prod is None:
+                  raise SystemExit("The existing production track could not be found")
+              bundles = req("GET", f"{base}/{edit}/bundles", "Inspect previously uploaded bundles").json().get("bundles", [])
+              previous = next((b for b in bundles if int(b.get("versionCode", -1)) == code), None)
+              if highest > code:
+                  raise SystemExit("Version 11 is older than the current release; rebuild with a higher code")
+              if previous and previous.get("sha256", "").lower() != digest:
+                  raise SystemExit("Version 11 already exists with a different bundle hash; do not overwrite it")
+              if any(str(code) in r.get("versionCodes", []) for r in prod.get("releases", [])):
+                  if previous and previous.get("sha256", "").lower() == digest:
+                      print("The exact signed version is already assigned to production; no duplicate upload")
+                      return_already = True
+                  else:
+                      raise SystemExit("Version 11 already appears on production; exact artifact could not be verified")
+              else:
+                  return_already = False
+              if not return_already:
+                  if any(r.get("status") in ("draft", "halted", "inProgress") for r in prod.get("releases", [])):
+                      raise SystemExit("An existing unfinished production release requires manual review")
+                  listings = req("GET", f"{base}/{edit}/listings", "Check app listing locale").json().get("listings", [])
+                  locales = [x.get("language") for x in listings if x.get("language")]
+                  lang = "en-US" if not locales or "en-US" in locales else locales[0]
+                  if not publish:
+                      print("PREFLIGHT PASSED: exact signed bundle and app access verified; no release submitted.")
+                  else:
+                      if previous:
+                          print("Matching bundle is already uploaded; reusing verified artifact")
+                      else:
+                          path = Path(os.environ["RUNNER_TEMP"]) / "mochi-release" / "mochikaraoke-android-aab.aab"
+                          with path.open("rb") as fh:
+                              result = req("POST", f"{upload_base}/{edit}/bundles", "Upload signed version 11",
+                                  data=fh, params={"uploadType": "media"},
+                                  headers={"Content-Type": "application/octet-stream"}, timeout=1200).json()
+                          if int(result.get("versionCode", -1)) != code or result.get("sha256", "").lower() != digest:
+                              raise SystemExit("Play did not confirm the exact expected bundle hash and version code")
+                      body = {"track": "production", "releases": [{
+                          "name": f"MochiKaraoke {version}", "versionCodes": [str(code)], "status": release_status,
+                          "releaseNotes": [{"language": lang, "text": "Meet Mochi-gotchi, an optional pocket pet to play with while your karaoke track processes. Includes privacy, tablet layout, and reliability improvements."}]
+                      }]}
+                      staged = req("PUT", f"{base}/{edit}/tracks/production", "Stage production release", json=body).json()
+                      if not any(str(code) in r.get("versionCodes", []) and r.get("status") == release_status for r in staged.get("releases", [])):
+                          raise SystemExit("Play did not confirm the expected staged release")
+                      req("POST", f"{base}/{edit}:validate", "Validate production edit")
+                      if mode == "diagnose":
+                          print("Validation now passed. Diagnostic run will discard the edit without publishing.")
+                      else:
+                          req("POST", f"{base}/{edit}:commit", "Commit production edit")
+                          committed = True
+                          print("PLAY DRAFT SAVED: MochiKaraoke 1.0.9 (11) is ready for manual production submission." if mode == "draft" else "PLAY COMMIT ACCEPTED: MochiKaraoke 1.0.9 (11) submitted to production; review/publishing status remains subject to Play.")
+          finally:
+              if not committed:
+                  req("DELETE", f"{base}/{edit}", "Discard uncommitted edit")
+          if committed:
+              check = req("POST", base, "Open verification edit", json={}).json()["id"]
+              try:
+                  track = req("GET", f"{base}/{check}/tracks/production", "Verify committed production track").json()
+                  if not any(str(code) in r.get("versionCodes", []) and r.get("status") == release_status for r in track.get("releases", [])):
+                      raise SystemExit("Commit was accepted but version 11 was not visible in the verification edit")
+                  print(f"Production track verified: version code 11, status={release_status}")
+              finally:
+                  req("DELETE", f"{base}/{check}", "Discard verification edit")
+          PY
+      - name: Store Play API validation diagnostic in private vault
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          REPORT="$RUNNER_TEMP/mochi-play-validation.json"
+          test -f "$REPORT" || exit 0
+          TAG=mochikaraoke-play-validation-1.0.9
+          VAULT=ntropey/revisited-builds-private
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "$VAULT" --notes-file "$REPORT" >/dev/null
+          else
+            gh release create "$TAG" -R "$VAULT" --title "MochiKaraoke 1.0.9 Play validation diagnostic" --notes-file "$REPORT" >/dev/null
+          fi
+          echo "Private Play validation diagnostic saved (no credentials included)."
