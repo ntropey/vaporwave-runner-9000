@@ -45,7 +45,7 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           from PIL import Image
-          import zipfile, os
+          import zipfile, os, hashlib, shutil
           brand=Path('source/Apps/MochiKaraoke/brand-kit')
           for source, target, size, alpha in [
               (brand/'icon/mochikaraoke-app-icon-1024x1024.png', 'listing/icon.png', (512,512), True),
@@ -62,6 +62,12 @@ jobs:
               for fname in ('demo.mp3','demo_karaoke.wav','demo_vocals.wav'):
                   member='base/assets/samples/'+fname
                   (root/fname).write_bytes(z.read(member))
+              # The debug build needs the exact shipped model as an offline asset.
+              model=Path('source/Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx')
+              model.parent.mkdir(parents=True,exist_ok=True)
+              entry=next(x for x in z.namelist() if x.endswith('/assets/models/htdemucs.onnx'))
+              with z.open(entry) as src, model.open('wb') as dst: shutil.copyfileobj(src,dst)
+              assert hashlib.file_digest(model.open('rb'),'sha256').hexdigest()=='6ac5b7be0f2a619006026d5af5744487ebc65ec552b748eb6665b6ebcbbfe1b0'
           PY
       - name: Save accurate store metadata and missing graphics, verify draft
         env:
