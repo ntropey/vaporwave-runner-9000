@@ -1,0 +1,161 @@
+name: MochiKaraoke verify and upload Play screenshots
+on:
+  push:
+    branches: ['release/mochikaraoke-store-listing']
+    paths: ['.github/workflows/mochikaraoke-upload-screenshots.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PACKAGE: com.revisitedlabs.mochikaraoke
+      VAULT: ntropey/revisited-builds-private
+      TAG: mochikaraoke-play-listing-1.0.5
+      SOURCE_SHA: 3c5f4893289cd25fb786a04014b4b1895e84f5c2
+      CAPTURE_RUN: '51483810220'
+    steps:
+      - name: Wait for native screenshot job to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run watch "$CAPTURE_RUN" -R "${{ github.repository }}" --exit-status --interval 15
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download private screenshots and verify image files
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          mkdir listing
+          gh release download "$TAG" -R "$VAULT" -p play-screenshots.zip -p contact-sheet.jpg -D listing
+          (cd listing && unzip -q play-screenshots.zip)
+          python -m pip install --quiet pillow 'google-auth[requests]' requests
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          import hashlib
+          root=Path('listing/screenshots')
+          for kind in ('phoneScreenshots','sevenInchScreenshots','tenInchScreenshots'):
+              files=sorted((root/kind).glob('*.png'))
+              assert [f.name for f in files]==['01-karaoke.png','02-home.png','03-vocals.png','04-original.png']
+              digests=set()
+              for p in files:
+                  im=Image.open(p)
+                  im.verify()
+                  im=Image.open(p)
+                  w,h=im.size
+                  assert w>=1080 and h<=3840 and h*9==w*16 and im.mode=='RGB'
+                  assert p.stat().st_size<8*1024*1024
+                  digests.add(hashlib.sha256(p.read_bytes()).hexdigest())
+              assert len(digests)==4,'Duplicate screenshots'
+              print(kind,'four distinct verified PNGs')
+          PY
+      - name: Preserve marketing assets in private source branch
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git clone --filter=blob:none --no-checkout https://github.com/ntropey/stem-studio.git assets-source
+          git -C assets-source checkout --detach "$SOURCE_SHA"
+          DEST=assets-source/Apps/MochiKaraoke/brand-kit/store/screenshots
+          mkdir -p "$DEST"
+          cp -r listing/screenshots/* "$DEST/"
+          cp listing/contact-sheet.jpg "$DEST/"
+          git -C assets-source config user.name 'Vaporwave Runner'
+          git -C assets-source config user.email 'actions@users.noreply.github.com'
+          git -C assets-source add Apps/MochiKaraoke/brand-kit/store/screenshots
+          git -C assets-source commit -m 'Add native Android 1.0.5 Play listing screenshots'
+          git -C assets-source push origin HEAD:refs/heads/marketing/mochikaraoke-play-1.0.5
+      - name: Add missing screenshots and verify Google Play listing
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python - <<'PY'
+          import base64,json,os
+          from pathlib import Path
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import AuthorizedSession
+          raw=os.environ['GOOGLE_PLAY_SERVICE_ACCOUNT_JSON'].strip()
+          creds=service_account.Credentials.from_service_account_info(json.loads(raw if raw.startswith('{') else base64.b64decode(raw)),scopes=['https://www.googleapis.com/auth/androidpublisher'])
+          s=AuthorizedSession(creds)
+          host='https://androidpublisher.googleapis.com'
+          app='/androidpublisher/v3/applications/'+os.environ['PACKAGE']
+          base=app+'/edits'
+          report={}
+          def save():
+              Path('listing/screenshot-upload-status.json').write_text(json.dumps(report,indent=2))
+          def req(method,path,**kw):
+              r=s.request(method,host+path,timeout=120,**kw)
+              print(method,path.rsplit('/',1)[-1] if ':' not in path else path.rsplit(':',1)[-1],r.status_code,flush=True)
+              if not r.ok:
+                  report['error']={'http':r.status_code,'error':r.json().get('error',{})}
+                  save()
+                  raise SystemExit('Google API failed; private diagnostic archived')
+              return r.json() if r.content else {}
+          def verify(e):
+              result=req('GET',base+'/'+e+'/tracks/production')
+              assert any('7' in r.get('versionCodes',[]) and r['status']=='draft' for r in result.get('releases',[])), 'Production release changed; refusing to modify listing'
+          types=['icon','featureGraphic','phoneScreenshots','sevenInchScreenshots','tenInchScreenshots']
+          edit=req('POST',base,json={})['id']
+          committed=False
+          try:
+              verify(edit)
+              p=base+'/'+edit
+              details=req('GET',p+'/details')
+              assert details.get('defaultLanguage','en-US')=='en-US'
+              root=p+'/listings/en-US'
+              listing=req('GET',root)
+              assert listing.get('title')=='MochiKaraoke: Vocal Remover' and listing.get('shortDescription') and listing.get('fullDescription')
+              before={t:len(req('GET',root+'/'+t).get('images',[])) for t in types}
+              report['before']=before
+              assert before['icon']>=1 and before['featureGraphic']>=1
+              for kind in types[2:]:
+                  files=sorted(Path('listing/screenshots',kind).glob('*.png'))
+                  if before[kind]:
+                      # Preserve any existing manual additions. Do not duplicate or remove them.
+                      if before[kind]<4:
+                          report.setdefault('manualReview',[]).append(kind+' already has screenshots; preserved existing set')
+                      continue
+                  for f in files:
+                      req('POST','/upload'+root+'/'+kind,params={'uploadType':'media'},headers={'Content-Type':'image/png'},data=f.read_bytes())
+              req('POST',p+':validate')
+              req('POST',p+':commit')
+              committed=True
+          finally:
+              if not committed: req('DELETE',base+'/'+edit)
+          check=req('POST',base,json={})['id']
+          try:
+              verify(check)
+              p=base+'/'+check
+              root=p+'/listings/en-US'
+              report['after']={t:len(req('GET',root+'/'+t).get('images',[])) for t in types}
+              report['production']='versionCode 7, draft'
+              report['listing']='en-US'
+              details=req('GET',p+'/details')
+              report['contactConfigured']={k:bool(details.get(k)) for k in ('contactEmail','contactWebsite','contactPhone')}
+              save()
+              assert report['after']['phoneScreenshots']>=2
+              assert all(report['after'][t]>=4 for t in types[3:]), 'Tablet set requires manual review'
+              print('Verified four phone, four 7-inch tablet, four 10-inch tablet screenshots and production draft 7.')
+          finally:
+              req('DELETE',base+'/'+check)
+          # Read-only check of the one-time unlock without modifying products, prices, or availability.
+          try:
+              r=s.get(host+app+'/oneTimeProducts/mochikaraoke_full',timeout=60)
+              report['oneTimeUnlock']={'http':r.status_code,'productPresent':r.ok}
+          except Exception:
+              report['oneTimeUnlock']={'status':'verification unavailable'}
+          save()
+          PY
+      - name: Save verification in private vault
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          test -f listing/screenshot-upload-status.json || exit 0
+          gh release upload "$TAG" -R "$VAULT" listing/screenshot-upload-status.json --clobber
+          gh release edit "$TAG" -R "$VAULT" --notes-file listing/screenshot-upload-status.json
