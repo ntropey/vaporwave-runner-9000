@@ -25,6 +25,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -178,7 +181,13 @@ jobs:
           sed -i '/super.onCreate(savedInstanceState);/a\        android.webkit.WebView.setWebContentsDebuggingEnabled(true);' android/app/src/main/java/com/revisitedlabs/mochikaraoke/MainActivity.java
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          # Use the official Google-hosted Maven Central mirror if Maven Central rate limits hosted runners.
+          find . -name '*.gradle' -not -path './.gradle/*' -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }; mavenCentral()|g' {} +
+          for attempt in 1 2 3; do
+            if ./gradlew assembleDebug --no-daemon; then exit 0; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 25
+          done
       - name: Enable KVM for Android emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
