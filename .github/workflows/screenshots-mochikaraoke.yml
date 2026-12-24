@@ -166,7 +166,7 @@ jobs:
               xcrun simctl terminate "$udid" com.revisitedlabs.mochikaraoke >/dev/null 2>&1 || true
               SIMCTL_CHILD_MOCHI_SCREENSHOT="$mode" \
                 xcrun simctl launch "$udid" com.revisitedlabs.mochikaraoke >/dev/null
-              if [ "$mode" = "demo" ]; then sleep 10; else sleep 4; fi
+              if [ "$mode" = "demo" ]; then sleep 12; elif [ "$mode" = "home" ]; then sleep 8; else sleep 5; fi
               xcrun simctl io "$udid" screenshot "screenshots/${key}_${mode}.png"
             done
             xcrun simctl shutdown "$udid" || true
