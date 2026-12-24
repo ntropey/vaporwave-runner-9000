@@ -1,0 +1,121 @@
+name: MochiKaraoke 1.0.6 verify and stage production draft
+on:
+  push:
+    branches: ['release/mochikaraoke-store-listing']
+    paths: ['.github/workflows/mochikaraoke-stage-privacy-release.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PACKAGE: com.revisitedlabs.mochikaraoke
+      VAULT: ntropey/revisited-builds-private
+      TAG: mochikaraoke-android-1.0.6
+    steps:
+      - name: Wait for signed build and complete Play listing screenshot upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run watch 51485395306 -R "${{ github.repository }}" --exit-status --interval 15
+          gh run watch 51484916065 -R "${{ github.repository }}" --exit-status --interval 15
+      - name: Verify public privacy and support pages deployed
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 12); do
+            if curl -fsSL --max-time 20 https://revisitedlabs.com/privacy | grep -q 'MochiKaraoke Privacy Policy' && curl -fsSL --max-time 20 https://revisitedlabs.com/support | grep -q 'MochiKaraoke Support'; then
+              echo 'Live privacy and support pages verified.'
+              exit 0
+            fi
+            sleep 15
+          done
+          echo 'Cloudflare site changes not visible yet; do not stage a release pointing to missing content.'
+          exit 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download signed AAB and verify digest
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          mkdir -p release
+          gh release download "$TAG" -R "$VAULT" -p mochikaraoke-android-1.0.6.aab -p checksum.sha256 -D release
+          DIGEST=$(cut -d' ' -f1 release/checksum.sha256)
+          echo "$DIGEST  release/mochikaraoke-android-1.0.6.aab" | sha256sum -c -
+          python -m pip install --quiet 'google-auth[requests]' requests
+      - name: Upload signed version 8 and replace version 7 draft only
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python - <<'PY'
+          import base64,json,os,hashlib
+          from pathlib import Path
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import AuthorizedSession
+          raw=os.environ['GOOGLE_PLAY_SERVICE_ACCOUNT_JSON'].strip()
+          creds=service_account.Credentials.from_service_account_info(json.loads(raw if raw.startswith('{') else base64.b64decode(raw)),scopes=['https://www.googleapis.com/auth/androidpublisher'])
+          s=AuthorizedSession(creds)
+          host='https://androidpublisher.googleapis.com'
+          app='/androidpublisher/v3/applications/'+os.environ['PACKAGE']
+          base=app+'/edits'
+          aab=Path('release/mochikaraoke-android-1.0.6.aab')
+          with aab.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          report={'versionName':'1.0.6','versionCode':8,'sha256':digest}
+          def save(): Path('release/play-draft-status.json').write_text(json.dumps(report,indent=2))
+          def req(method,path,**kw):
+              r=s.request(method,host+path,timeout=kw.pop('timeout',120),**kw)
+              print(method,path.rsplit('/',1)[-1] if ':' not in path else path.rsplit(':',1)[-1],r.status_code,flush=True)
+              if not r.ok:
+                  report['error']={'http':r.status_code,'error':r.json().get('error',{})}
+                  save()
+                  raise SystemExit('Google Play request failed; no further release operations')
+              return r.json() if r.content else {}
+          def has(track,v):
+              return any(str(v) in x.get('versionCodes',[]) and x.get('status')=='draft' for x in track.get('releases',[]))
+          edit=req('POST',base,json={})['id']
+          committed=False
+          try:
+              p=base+'/'+edit
+              track=req('GET',p+'/tracks/production')
+              assert has(track,7) or has(track,8), 'Expected existing version 7 or 8 draft not found'
+              assert all(x.get('status')=='draft' and set(x.get('versionCodes',[])).issubset({'7','8'}) for x in track.get('releases',[])), 'Unexpected track state; refusing to overwrite'
+              listing=req('GET',p+'/listings/en-US')
+              assert listing.get('title')=='MochiKaraoke: Vocal Remover'
+              counts={t:len(req('GET',p+'/listings/en-US/'+t).get('images',[])) for t in ('icon','featureGraphic','phoneScreenshots','sevenInchScreenshots','tenInchScreenshots')}
+              report['listingImages']=counts
+              assert counts['icon']>=1 and counts['featureGraphic']>=1 and all(counts[t]>=4 for t in ('phoneScreenshots','sevenInchScreenshots','tenInchScreenshots')), 'Required screenshot set not verified'
+              bundles=req('GET',p+'/bundles').get('bundles',[])
+              previous=next((b for b in bundles if int(b.get('versionCode',-1))==8),None)
+              if previous:
+                  assert previous.get('sha256','').lower()==digest,'Version 8 already exists with a different bundle hash'
+              else:
+                  with aab.open('rb') as f:
+                      result=req('POST','/upload'+p+'/bundles',params={'uploadType':'media'},headers={'Content-Type':'application/octet-stream'},data=f,timeout=1200)
+                  assert int(result['versionCode'])==8 and result['sha256'].lower()==digest
+              if not has(track,8):
+                  updated=req('PUT',p+'/tracks/production',json={'track':'production','releases':[{'name':'MochiKaraoke 1.0.6','versionCodes':['8'],'status':'draft','releaseNotes':[{'language':'en-US','text':'Improved audio processing, playback reliability, smaller initial download, and direct privacy and support links.'}]}]})
+                  assert has(updated,8)
+              req('POST',p+':validate')
+              req('POST',p+':commit')
+              committed=True
+          finally:
+              if not committed: req('DELETE',base+'/'+edit)
+          check=req('POST',base,json={})['id']
+          try:
+              track=req('GET',base+'/'+check+'/tracks/production')
+              assert has(track,8)
+              report['production']='version code 8, draft, never submitted'
+              save()
+              print('GOOGLE PLAY VERIFIED: signed 1.0.6 (8) is staged as production draft with completed screenshot listing.')
+          finally:
+              req('DELETE',base+'/'+check)
+          PY
+      - name: Archive Play verification privately
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          test -f release/play-draft-status.json || exit 0
+          gh release upload "$TAG" -R "$VAULT" release/play-draft-status.json --clobber
