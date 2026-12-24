@@ -162,11 +162,11 @@ jobs:
               --time '9:41' --batteryState charged --batteryLevel 100 \
               --wifiBars 3 --cellularBars 4 || true
             xcrun simctl install "$udid" "$APP_PATH"
-            for mode in home demo unlock settings; do
+            for mode in demo unlock settings home; do
               xcrun simctl terminate "$udid" com.revisitedlabs.mochikaraoke >/dev/null 2>&1 || true
               SIMCTL_CHILD_MOCHI_SCREENSHOT="$mode" \
                 xcrun simctl launch "$udid" com.revisitedlabs.mochikaraoke >/dev/null
-              if [ "$mode" = "demo" ]; then sleep 12; elif [ "$mode" = "home" ]; then sleep 8; else sleep 5; fi
+              if [ "$mode" = "demo" ]; then sleep 12; elif [ "$mode" = "home" ]; then sleep 6; else sleep 5; fi
               xcrun simctl io "$udid" screenshot "screenshots/${key}_${mode}.png"
             done
             xcrun simctl shutdown "$udid" || true
