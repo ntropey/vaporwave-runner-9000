@@ -1,0 +1,31 @@
+name: Verify MochiKaraoke support and privacy site
+on:
+  push:
+    branches: ['release/mochikaraoke-store-listing']
+    paths: ['.github/workflows/verify-mochikaraoke-support.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Checkout exact private site PR
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          gh auth setup-git
+          git clone --filter=blob:none --no-checkout https://github.com/ntropey/revisited_labs.git website
+          git -C website checkout --detach 2b1a74f5c10670f31797b66df15a61969b94c308
+      - name: Build and run website integrity checks
+        working-directory: website
+        run: |
+          npm run build
+          npm test
+          grep -q 'id="mochikaraoke"' dist/privacy.html
+          grep -q 'data-contact-topic="MochiKaraoke"' dist/support.html
+          grep -q 'data-app="mochi"' dist/support.html
+          echo 'MochiKaraoke privacy section, support card and deterministic support selector present in built output.'
