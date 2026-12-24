@@ -1,0 +1,84 @@
+name: MochiKaraoke 1.0.9 submit existing Play draft
+on:
+  push:
+    branches: ['release/mochikaraoke-1.0.9-submit']
+    paths: ['.github/workflows/mochikaraoke-submit-verified-1.0.9.yml']
+permissions:
+  contents: read
+concurrency:
+  group: play-release-com.revisitedlabs.mochikaraoke
+  cancel-in-progress: false
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet 'google-auth[requests]' requests
+      - name: Verify exact existing draft and submit
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python - <<'PY'
+          import base64, json, os
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import AuthorizedSession
+          raw = os.environ["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"].strip()
+          creds = service_account.Credentials.from_service_account_info(json.loads(raw if raw.startswith("{") else base64.b64decode(raw)), scopes=["https://www.googleapis.com/auth/androidpublisher"])
+          del raw
+          session = AuthorizedSession(creds)
+          base = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.revisitedlabs.mochikaraoke/edits"
+          code = "11"
+          digest = "da9d51833678a0ab226b3f8c2e5bbfbfd5058a12b99319c1fecb0758079863b5"
+          def req(method, url, label, **kw):
+              res = session.request(method, url, timeout=120, **kw)
+              print(f"{label}: HTTP {res.status_code}", flush=True)
+              if not res.ok:
+                  try: print(res.json().get("error", {}).get("message", ""), flush=True)
+                  except ValueError: pass
+                  raise SystemExit(f"{label} failed")
+              return res.json() if res.content else {}
+          edit = req("POST", base, "Open edit", json={})["id"]
+          committed = False
+          try:
+              tracks = req("GET", f"{base}/{edit}/tracks", "Read release tracks").get("tracks", [])
+              if any(int(c) > int(code) for t in tracks for r in t.get("releases", []) for c in r.get("versionCodes", [])):
+                  raise SystemExit("A newer release exists; refusing mutation.")
+              track = next(t for t in tracks if t["track"] == "production")
+              releases = track.get("releases", [])
+              print("Production release states: " + json.dumps([{"codes": r.get("versionCodes", []), "status": r.get("status")} for r in releases]), flush=True)
+              current = [r for r in releases if list(map(str, r.get("versionCodes", []))) == [code]]
+              if len(current) != 1 or any(r.get("status") != "completed" or any(int(c) >= int(code) for c in r.get("versionCodes", [])) for r in releases if r is not current[0]):
+                  raise SystemExit("Expected draft absent or another unfinished release exists; refusing mutation.")
+              releases = current
+              bundles = req("GET", f"{base}/{edit}/bundles", "Verify uploaded bundle").get("bundles", [])
+              if not any(str(b.get("versionCode")) == code and b.get("sha256", "").lower() == digest for b in bundles):
+                  raise SystemExit("Bundle hash differs; refusing mutation.")
+              if releases[0]["status"] == "completed":
+                  print("Exact version already set to completed; no mutation.")
+              elif releases[0]["status"] != "draft":
+                  raise SystemExit("Unexpected release status; refusing mutation.")
+              else:
+                  releases[0]["status"] = "completed"
+                  staged = req("PUT", f"{base}/{edit}/tracks/production", "Stage production submission", json={"track": "production", "releases": releases})
+                  if not any(list(map(str, r.get("versionCodes", []))) == [code] and r["status"] == "completed" for r in staged.get("releases", [])):
+                      raise SystemExit("Staged release could not be verified.")
+                  req("POST", f"{base}/{edit}:validate", "Validate")
+                  req("POST", f"{base}/{edit}:commit", "Commit and send for review", params={"changesNotSentForReview": "false"})
+                  committed = True
+                  print("PLAY SUBMISSION COMMIT ACCEPTED: 1.0.9 (11).", flush=True)
+          finally:
+              if not committed:
+                  req("DELETE", f"{base}/{edit}", "Discard uncommitted edit")
+          if committed:
+              check = req("POST", base, "Open verification edit", json={})["id"]
+              try:
+                  track = req("GET", f"{base}/{check}/tracks/production", "Verify production track")
+                  if not any(list(map(str, r.get("versionCodes", []))) == [code] and r["status"] == "completed" for r in track.get("releases", [])):
+                      raise SystemExit("Commit accepted; verification failed.")
+                  print("Production track verified: version 11, status=completed.")
+              finally:
+                  req("DELETE", f"{base}/{check}", "Discard verification edit")
+          PY
