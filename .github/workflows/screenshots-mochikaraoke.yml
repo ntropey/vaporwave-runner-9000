@@ -68,6 +68,7 @@ jobs:
           npm install --no-audit --no-fund
           npm run build
           npx cap sync ios
+          python3 ../tools/patch_ios_spm.py
 
       - name: Prepare ONNX Runtime xcframework
         env:
@@ -83,6 +84,24 @@ jobs:
           rm -rf "$DEST/onnxruntime.xcframework"
           unzip -q "$ORT_DIR/pod-onnxruntime-1.24.2.zip" "onnxruntime.xcframework/*" -d "$DEST"
           test -d "$DEST/onnxruntime.xcframework"
+
+      - name: Prepare Capacitor xcframeworks
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          CAP_DIR="$RUNNER_TEMP/cap-spm"
+          mkdir -p "$CAP_DIR"
+          gh release download 8.6.0 -R ionic-team/capacitor-swift-pm \
+            -p "Capacitor.xcframework.zip" -p "Cordova.xcframework.zip" -D "$CAP_DIR" --clobber
+          echo "df2b77a471b939ce2d1b954cf11247714154bb5f91fa94901d3547e8fda314ad  $CAP_DIR/Capacitor.xcframework.zip" | shasum -a 256 -c -
+          echo "150543647078664bd1e852574cec4a65d0a38c9d3c5a8a07740b17b07850d3f6  $CAP_DIR/Cordova.xcframework.zip" | shasum -a 256 -c -
+          DEST="app_src/Apps/MochiKaraoke/app/ios/App/CapacitorSPM"
+          rm -rf "$DEST/Capacitor.xcframework" "$DEST/Cordova.xcframework"
+          unzip -q "$CAP_DIR/Capacitor.xcframework.zip" -d "$DEST"
+          unzip -q "$CAP_DIR/Cordova.xcframework.zip" -d "$DEST"
+          test -d "$DEST/Capacitor.xcframework"
+          test -d "$DEST/Cordova.xcframework"
 
       - name: Build simulator app
         run: |
