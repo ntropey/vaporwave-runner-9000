@@ -1,0 +1,106 @@
+name: MochiKaraoke 1.0.6 privacy and support Android AAB
+on:
+  push:
+    branches: ['release/mochikaraoke-store-listing']
+    paths: ['.github/workflows/mochikaraoke-privacy-aab.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SOURCE_SHA: f12c0019170eeb7590dbd7b9e2e109b2b217b2cc
+      VAULT: ntropey/revisited-builds-private
+      TAG: mochikaraoke-android-1.0.6
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      - name: Retrieve exact release source, model and pre-rendered sample files
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git clone --filter=blob:none --no-checkout https://github.com/ntropey/stem-studio.git source
+          git -C source checkout --detach "$SOURCE_SHA"
+          gh release download mochikaraoke-android -R "$VAULT" -p mochikaraoke-android-aab.aab -D "$RUNNER_TEMP"
+          echo "a3c3bfce59834b473d3083c519a1bcd6e31f769317f63bc281fa1805eeeab731  $RUNNER_TEMP/mochikaraoke-android-aab.aab" | sha256sum -c -
+          python3 - <<'PY'
+          import os,zipfile,hashlib,shutil
+          from pathlib import Path
+          app=Path('source/Apps/MochiKaraoke/app')
+          root=app/'android/app/src/main/assets/samples'
+          root.mkdir(parents=True,exist_ok=True)
+          model=app/'weights/htdemucs_fp16weights_pruned.onnx'
+          model.parent.mkdir(parents=True,exist_ok=True)
+          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP'])/'mochikaraoke-android-aab.aab') as z:
+              for name in ('demo.mp3','demo_karaoke.wav','demo_vocals.wav'):
+                  (root/name).write_bytes(z.read('base/assets/samples/'+name))
+              entry=next(x for x in z.namelist() if x.endswith('/assets/models/htdemucs.onnx'))
+              with z.open(entry) as src, model.open('wb') as dst: shutil.copyfileobj(src,dst)
+          with model.open('rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()=='6ac5b7be0f2a619006026d5af5744487ebc65ec552b748eb6665b6ebcbbfe1b0'
+          PY
+      - name: Build and test shared UI
+        working-directory: source/Apps/MochiKaraoke/app
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          npm test
+          npx cap sync android
+          grep -q '"version": "1.0.6"' package.json
+          grep -q 'versionCode 8' android/app/build.gradle
+          grep -q 'versionName "1.0.6"' android/app/build.gradle
+      - name: Run Android native unit tests
+        working-directory: source/Apps/MochiKaraoke/app/android
+        run: |
+          chmod +x gradlew
+          find . -name '*.gradle' -not -path './.gradle/*' -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }; mavenCentral()|g' {} +
+          for attempt in 1 2 3; do
+            if ./gradlew :app:testDebugUnitTest --no-daemon; then exit 0; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 25
+          done
+      - name: Sign release AAB with existing upload key
+        working-directory: source/Apps/MochiKaraoke/app/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: android
+          KEYSTORE_FILE: app/release.keystore
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_PASSWORD"
+          umask 077
+          trap 'rm -f app/release.keystore' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          ./gradlew :app:bundleRelease --no-daemon
+      - name: Verify signed artifact and audit package content
+        run: |
+          set -euo pipefail
+          AAB=source/Apps/MochiKaraoke/app/android/app/build/outputs/bundle/release/app-release.aab
+          jarsigner -verify "$AAB"
+          OLD=$(keytool -printcert -jarfile "$RUNNER_TEMP/mochikaraoke-android-aab.aab" | grep 'SHA256:')
+          NEW=$(keytool -printcert -jarfile "$AAB" | grep 'SHA256:')
+          test -n "$NEW" && test "$OLD" = "$NEW"
+          python3 source/Apps/MochiKaraoke/tools/audit_aab.py "$AAB"
+          mkdir -p final
+          cp "$AAB" final/mochikaraoke-android-1.0.6.aab
+          sha256sum final/mochikaraoke-android-1.0.6.aab > final/checksum.sha256
+          cat final/checksum.sha256
+      - name: Upload version-specific signed bundle privately
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1 || gh release create "$TAG" -R "$VAULT" --title 'MochiKaraoke 1.0.6 (8) Android' --notes "Built from $SOURCE_SHA; privacy and support links."
+          gh release upload "$TAG" -R "$VAULT" final/mochikaraoke-android-1.0.6.aab final/checksum.sha256 --clobber
+          gh release edit "$TAG" -R "$VAULT" --notes "Source: $SOURCE_SHA; version 1.0.6 (8); verified upload certificate; signed AAB audit and tests passed. SHA256: $(cut -d' ' -f1 final/checksum.sha256)"
