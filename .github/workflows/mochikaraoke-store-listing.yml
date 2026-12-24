@@ -1,0 +1,282 @@
+name: MochiKaraoke Play listing and Android screenshots
+on:
+  push:
+    branches: ['release/mochikaraoke-store-listing']
+    paths: ['.github/workflows/mochikaraoke-store-listing.yml']
+permissions:
+  contents: read
+concurrency:
+  group: play-release-com.revisitedlabs.mochikaraoke
+  cancel-in-progress: false
+jobs:
+  prepare-listing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PACKAGE: com.revisitedlabs.mochikaraoke
+      SOURCE_SHA: 3c5f4893289cd25fb786a04014b4b1895e84f5c2
+      VAULT: ntropey/revisited-builds-private
+      TAG: mochikaraoke-play-listing-1.0.5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Retrieve exact source and signed bundle
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git clone --filter=blob:none --no-checkout https://github.com/ntropey/stem-studio.git source
+          git -C source checkout --detach "$SOURCE_SHA"
+          mkdir -p listing
+          gh release download mochikaraoke-android -R "$VAULT" -p mochikaraoke-android-aab.aab -D "$RUNNER_TEMP"
+          echo "a3c3bfce59834b473d3083c519a1bcd6e31f769317f63bc281fa1805eeeab731  $RUNNER_TEMP/mochikaraoke-android-aab.aab" | sha256sum -c -
+      - name: Prepare verified existing brand assets
+        run: |
+          python -m pip install --quiet pillow 'google-auth[requests]' requests websocket-client
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          import zipfile, os
+          brand=Path('source/Apps/MochiKaraoke/brand-kit')
+          for source, target, size, alpha in [
+              (brand/'icon/mochikaraoke-app-icon-1024x1024.png', 'listing/icon.png', (512,512), True),
+              (brand/'store/mochikaraoke-play-feature-1024x500.png', 'listing/featureGraphic.png', (1024,500), False)]:
+              im=Image.open(source).convert('RGBA').resize(size, Image.Resampling.LANCZOS)
+              if not alpha:
+                  bg=Image.new('RGBA',size,'#FFF3E4'); bg.alpha_composite(im); im=bg.convert('RGB')
+              im.save(target, optimize=True)
+              assert Path(target).stat().st_size < (1024*1024 if alpha else 15*1024*1024)
+          # Copy the existing pre-rendered, user-owned demo assets from the exact shipped bundle.
+          root=Path('source/Apps/MochiKaraoke/app/android/app/src/main/assets/samples')
+          root.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP'])/'mochikaraoke-android-aab.aab') as z:
+              for fname in ('demo.mp3','demo_karaoke.wav','demo_vocals.wav'):
+                  member='base/assets/samples/'+fname
+                  (root/fname).write_bytes(z.read(member))
+          PY
+      - name: Save accurate store metadata and missing graphics, verify draft
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python - <<'PY'
+          import base64, json, os
+          from pathlib import Path
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import AuthorizedSession
+          raw=os.environ['GOOGLE_PLAY_SERVICE_ACCOUNT_JSON'].strip()
+          creds=service_account.Credentials.from_service_account_info(json.loads(raw if raw.startswith('{') else base64.b64decode(raw)),scopes=['https://www.googleapis.com/auth/androidpublisher'])
+          s=AuthorizedSession(creds)
+          api='https://androidpublisher.googleapis.com'
+          base='/androidpublisher/v3/applications/'+os.environ['PACKAGE']+'/edits'
+          report={}
+          def req(method,path,**kw):
+              r=s.request(method,api+path,timeout=120,**kw)
+              print(method, path.rsplit('/',1)[-1] if not path.endswith(':commit') else 'commit',r.status_code,flush=True)
+              if not r.ok:
+                  report['error']={'status':r.status_code,'body':r.json().get('error',{})}
+                  Path('listing/status.json').write_text(json.dumps(report,indent=2))
+                  raise SystemExit('Play API operation failed; details retained privately')
+              return r.json() if r.content else {}
+          def verify(edit):
+              track=req('GET',base+'/'+edit+'/tracks/production')
+              assert any('7' in x.get('versionCodes',[]) and x.get('status')=='draft' for x in track.get('releases',[])), 'Expected production draft 7 missing'
+          eid=req('POST',base,json={})['id']
+          commit=False
+          try:
+              verify(eid)
+              p=base+'/'+eid
+              details=req('GET',p+'/details')
+              lang=details.get('defaultLanguage','en-US')
+              if lang!='en-US':
+                  raise SystemExit('Default locale is not en-US; refusing to overwrite a different language')
+              existing=req('GET',p+'/listings').get('listings',[])
+              prior=next((x for x in existing if x.get('language')==lang),{})
+              root=p+'/listings/'+lang
+              types=['icon','featureGraphic','phoneScreenshots','sevenInchScreenshots','tenInchScreenshots']
+              before={t:len(req('GET',root+'/'+t).get('images',[])) for t in types}
+              report.update({'locale':lang,'priorListing':prior,'before':before})
+              # Describe only capabilities actually visible in v1.0.5. No cloud, stem export or batch claims.
+              listing={
+                  'language':lang,
+                  'title':'MochiKaraoke: Vocal Remover',
+                  'shortDescription':'Make karaoke from your songs. Free 45-second previews. No subscription.',
+                  'fullDescription':"""Turn a song on your phone into karaoke or listen to the vocals on their own. MochiKaraoke separates vocals from the backing track right on your device.
+
+          HOW IT WORKS
+          • Choose a DRM-free audio file you own or have permission to use.
+          • Try a free 45-second preview.
+          • Switch between Karaoke, Vocals only and Original, or adjust the guide vocal level.
+          • Try the included sample song to see how it works.
+
+          UNLOCK FULL SONGS
+          A one-time in-app purchase unlocks full-length processing. No monthly subscription.
+
+          PRIVATE BY DESIGN
+          Audio processing takes place on your phone. No account or audio uploads required. The first real song may require a one-time AI model download.
+
+          Supported formats include MP3, M4A, WAV and FLAC. Protected streaming files are not supported. No ads."""
+              }
+              assert len(listing['title'])<=30 and len(listing['shortDescription'])<=80 and len(listing['fullDescription'])<=4000
+              if prior.get('video'): listing['video']=prior['video']
+              req('PUT',root,json=listing)
+              for t in ('icon','featureGraphic'):
+                  if before[t]==0:
+                      req('POST','/upload'+root+'/'+t,params={'uploadType':'media'},headers={'Content-Type':'image/png'},data=Path('listing',t+'.png').read_bytes())
+              req('POST',p+':validate')
+              req('POST',p+':commit')
+              commit=True
+          finally:
+              if not commit: req('DELETE',base+'/'+eid)
+          check=req('POST',base,json={})['id']
+          try:
+              verify(check)
+              p=base+'/'+check+'/listings/'+lang
+              current=req('GET',p)
+              assert current['title']==listing['title']
+              report['verifiedListing']=current
+              report['after']={t:len(req('GET',p+'/'+t).get('images',[])) for t in types}
+              report['production']='versionCode 7, draft'
+              assert report['after']['icon']>=1 and report['after']['featureGraphic']>=1
+              Path('listing/status.json').write_text(json.dumps(report,indent=2))
+              print('Verified listing metadata, icon and feature graphic; production 7 still draft.')
+          finally:
+              req('DELETE',base+'/'+check)
+          PY
+      - name: Archive metadata and graphics privately
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          test -f listing/status.json || exit 0
+          gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1 || gh release create "$TAG" -R "$VAULT" --title 'MochiKaraoke 1.0.5 Play listing' --notes 'Store listing assets and verification.'
+          gh release upload "$TAG" -R "$VAULT" listing/status.json listing/icon.png listing/featureGraphic.png --clobber
+          gh release edit "$TAG" -R "$VAULT" --notes-file listing/status.json
+      - name: Build native emulator APK from exact source (not shipped)
+        working-directory: source/Apps/MochiKaraoke/app
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund
+          npm run build
+          npx cap sync android
+          # Debug-only WebView inspection for deterministic screenshot UI tests.
+          sed -i '/super.onCreate(savedInstanceState);/a\        android.webkit.WebView.setWebContentsDebuggingEnabled(true);' android/app/src/main/java/com/revisitedlabs/mochikaraoke/MainActivity.java
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+      - name: Enable KVM for Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Capture real Android UI at phone and tablet densities
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install -r source/Apps/MochiKaraoke/app/android/app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS || true
+            python - <<'PY'
+            import json, os, subprocess, time, re, urllib.request
+            from pathlib import Path
+            from PIL import Image
+            import websocket
+            package=os.environ['PACKAGE']
+            output=Path('listing/screenshots'); output.mkdir(parents=True,exist_ok=True)
+            def adb(*args):
+                return subprocess.check_output(['adb',*args])
+            def connect():
+                for i in range(45):
+                    try:
+                        lines=adb('shell','cat','/proc/net/unix').decode().splitlines()
+                        pid=adb('shell','pidof',package).decode().strip().split()[0]
+                        sock=next(x.split()[-1][1:] for x in lines if '@webview_devtools_remote_'+pid in x)
+                        adb('forward','tcp:9222','localabstract:'+sock)
+                        pages=json.load(urllib.request.urlopen('http://127.0.0.1:9222/json',timeout=3))
+                        page=next(x for x in pages if x.get('type')=='page' and x.get('webSocketDebuggerUrl'))
+                        return websocket.create_connection(page['webSocketDebuggerUrl'],timeout=10,suppress_origin=True)
+                    except Exception: time.sleep(1)
+                raise RuntimeError('Native WebView debugging target not available')
+            def evaluate(js):
+                ws.send(json.dumps({'id':1,'method':'Runtime.evaluate','params':{'expression':js,'returnByValue':True}}))
+                while True:
+                    r=json.loads(ws.recv())
+                    if r.get('id')==1:
+                        if 'exceptionDetails' in r.get('result',{}): raise RuntimeError('UI automation expression failed')
+                        return r.get('result',{}).get('result',{}).get('value')
+            def wait(js):
+                for _ in range(50):
+                    if evaluate(js): return
+                    time.sleep(.4)
+                raise RuntimeError('Expected screen state not reached')
+            def click(text):
+                expression="Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim().startsWith("+json.dumps(text)+"))?.click()"
+                evaluate(expression)
+            def capture(folder, name, state):
+                wait(state)
+                time.sleep(.7)
+                path=folder/(name+'.png')
+                path.write_bytes(adb('exec-out','screencap','-p'))
+                im=Image.open(path).convert('RGB')
+                assert min(im.size)>=1080 and max(im.size)<=3840 and max(im.size)*9==min(im.size)*16, im.size
+                assert len(im.resize((64,64)).getcolors(4096))>20
+                im.save(path,optimize=True)
+                print('Captured',folder.name,name,im.size,flush=True)
+            for kind,size,density in [('phoneScreenshots','1080x1920','480'),('sevenInchScreenshots','1200x2133','240'),('tenInchScreenshots','1440x2560','240')]:
+                # 1200x2133 isn't mathematically 9:16, use exact 1152x2048 instead.
+                if kind=='sevenInchScreenshots': size='1152x2048'
+                folder=output/kind; folder.mkdir(exist_ok=True)
+                adb('shell','am','force-stop',package)
+                adb('shell','pm','clear',package)
+                adb('shell','pm','grant',package,'android.permission.POST_NOTIFICATIONS')
+                adb('shell','wm','size',size)
+                adb('shell','wm','density',density)
+                adb('shell','settings','put','global','sysui_demo_allowed','1')
+                adb('shell','am','broadcast','-a','com.android.systemui.demo','-e','command','enter')
+                adb('shell','am','broadcast','-a','com.android.systemui.demo','-e','command','clock','-e','hhmm','0900')
+                adb('shell','am','start','-n',package+'/.MainActivity')
+                ws=connect()
+                capture(folder,'02-home',"!!document.querySelector('[aria-label=Home]') && document.body.innerText.includes('Try a sample song')")
+                click('Try a sample song')
+                capture(folder,'01-karaoke',"!!document.querySelector('[aria-label=\"Karaoke result\"]') && document.body.innerText.includes('Mochi Summer') && !document.querySelector('[role=tab][aria-selected=true]').disabled")
+                click('Vocals only')
+                capture(folder,'03-vocals',"document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()==='Vocals only'")
+                click('Original')
+                capture(folder,'04-original',"document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()==='Original'")
+                ws.close()
+            PY
+      - name: Archive screenshots and contact sheet privately
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          python - <<'PY'
+          from PIL import Image, ImageOps, ImageDraw
+          from pathlib import Path
+          paths=sorted(Path('listing/screenshots').glob('*/*.png'))
+          assert len(paths)==12
+          sheet=Image.new('RGB',(4*275,3*475),'#ffffff')
+          d=ImageDraw.Draw(sheet)
+          for i,p in enumerate(paths):
+              im=Image.open(p); im.thumbnail((260,440))
+              x=(i%4)*275; y=(i//4)*475
+              sheet.paste(im,(x+(275-im.width)//2,y))
+              d.text((x+5,y+444),p.parent.name+' '+p.stem,fill='#111111')
+          sheet.save('listing/contact-sheet.jpg',quality=90)
+          PY
+          (cd listing && zip -qr play-screenshots.zip screenshots)
+          gh release upload "$TAG" -R "$VAULT" listing/play-screenshots.zip listing/contact-sheet.jpg --clobber
+          echo 'Native screenshots stored privately for visual verification before upload.'
