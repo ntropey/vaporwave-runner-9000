@@ -323,6 +323,12 @@ jobs:
               echo "Downloading HTDemucs FP16 ONNX weights for MochiKaraoke..."
               gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D Apps/MochiKaraoke/app/weights -R ntropey/stem-studio
               ls -lh Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx
+              if ! command -v ffmpeg >/dev/null 2>&1; then brew install ffmpeg; fi
+              python3 -m pip install --quiet numpy onnxruntime
+              python3 Apps/MochiKaraoke/tools/render_demo.py \
+                --model Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx \
+                --source Apps/MochiKaraoke/app/android/app/src/main/assets/samples/demo.mp3 \
+                --output-dir Apps/MochiKaraoke/app/ios/App/App/samples
               cd Apps/MochiKaraoke/app
               npm install --no-audit --no-fund
               npm run build
