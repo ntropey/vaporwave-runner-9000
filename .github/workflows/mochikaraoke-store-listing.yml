@@ -193,6 +193,77 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Write deterministic native screenshot test
+        run: |
+          cat > "$RUNNER_TEMP/mochi-capture.py" <<'PY'
+          import json, os, subprocess, time, re, urllib.request
+          from pathlib import Path
+          from PIL import Image
+          import websocket
+          package=os.environ['PACKAGE']
+          output=Path('listing/screenshots'); output.mkdir(parents=True,exist_ok=True)
+          def adb(*args):
+              return subprocess.check_output(['adb',*args])
+          def connect():
+              for i in range(45):
+                  try:
+                      lines=adb('shell','cat','/proc/net/unix').decode().splitlines()
+                      pid=adb('shell','pidof',package).decode().strip().split()[0]
+                      sock=next(x.split()[-1][1:] for x in lines if '@webview_devtools_remote_'+pid in x)
+                      adb('forward','tcp:9222','localabstract:'+sock)
+                      pages=json.load(urllib.request.urlopen('http://127.0.0.1:9222/json',timeout=3))
+                      page=next(x for x in pages if x.get('type')=='page' and x.get('webSocketDebuggerUrl'))
+                      return websocket.create_connection(page['webSocketDebuggerUrl'],timeout=10,suppress_origin=True)
+                  except Exception: time.sleep(1)
+              raise RuntimeError('Native WebView debugging target not available')
+          def evaluate(js):
+              ws.send(json.dumps({'id':1,'method':'Runtime.evaluate','params':{'expression':js,'returnByValue':True}}))
+              while True:
+                  r=json.loads(ws.recv())
+                  if r.get('id')==1:
+                      if 'exceptionDetails' in r.get('result',{}): raise RuntimeError('UI automation expression failed')
+                      return r.get('result',{}).get('result',{}).get('value')
+          def wait(js):
+              for _ in range(50):
+                  if evaluate(js): return
+                  time.sleep(.4)
+              raise RuntimeError('Expected screen state not reached')
+          def click(text):
+              expression="Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim().startsWith("+json.dumps(text)+"))?.click()"
+              evaluate(expression)
+          def capture(folder, name, state):
+              wait(state)
+              time.sleep(.7)
+              path=folder/(name+'.png')
+              path.write_bytes(adb('exec-out','screencap','-p'))
+              im=Image.open(path).convert('RGB')
+              assert min(im.size)>=1080 and max(im.size)<=3840 and max(im.size)*9==min(im.size)*16, im.size
+              assert len(im.resize((64,64)).getcolors(4096))>20
+              im.save(path,optimize=True)
+              print('Captured',folder.name,name,im.size,flush=True)
+          for kind,size,density in [('phoneScreenshots','1080x1920','480'),('sevenInchScreenshots','1200x2133','240'),('tenInchScreenshots','1440x2560','240')]:
+              # 1200x2133 isn't mathematically 9:16, use exact 1152x2048 instead.
+              if kind=='sevenInchScreenshots': size='1152x2048'
+              folder=output/kind; folder.mkdir(exist_ok=True)
+              adb('shell','am','force-stop',package)
+              adb('shell','pm','clear',package)
+              adb('shell','pm','grant',package,'android.permission.POST_NOTIFICATIONS')
+              adb('shell','wm','size',size)
+              adb('shell','wm','density',density)
+              adb('shell','settings','put','global','sysui_demo_allowed','1')
+              adb('shell','am','broadcast','-a','com.android.systemui.demo','-e','command','enter')
+              adb('shell','am','broadcast','-a','com.android.systemui.demo','-e','command','clock','-e','hhmm','0900')
+              adb('shell','am','start','-n',package+'/.MainActivity')
+              ws=connect()
+              capture(folder,'02-home',"!!document.querySelector('[aria-label=Home]') && document.body.innerText.includes('Try a sample song')")
+              click('Try a sample song')
+              capture(folder,'01-karaoke',"!!document.querySelector('[aria-label=\"Karaoke result\"]') && document.body.innerText.includes('Mochi Summer') && !document.querySelector('[role=tab][aria-selected=true]').disabled")
+              click('Vocals only')
+              capture(folder,'03-vocals',"document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()==='Vocals only'")
+              click('Original')
+              capture(folder,'04-original',"document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()==='Original'")
+              ws.close()
+          PY
       - name: Capture real Android UI at phone and tablet densities
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -204,76 +275,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             adb install -r source/Apps/MochiKaraoke/app/android/app/build/outputs/apk/debug/app-debug.apk
-            adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS || true
-            python - <<'PY'
-            import json, os, subprocess, time, re, urllib.request
-            from pathlib import Path
-            from PIL import Image
-            import websocket
-            package=os.environ['PACKAGE']
-            output=Path('listing/screenshots'); output.mkdir(parents=True,exist_ok=True)
-            def adb(*args):
-                return subprocess.check_output(['adb',*args])
-            def connect():
-                for i in range(45):
-                    try:
-                        lines=adb('shell','cat','/proc/net/unix').decode().splitlines()
-                        pid=adb('shell','pidof',package).decode().strip().split()[0]
-                        sock=next(x.split()[-1][1:] for x in lines if '@webview_devtools_remote_'+pid in x)
-                        adb('forward','tcp:9222','localabstract:'+sock)
-                        pages=json.load(urllib.request.urlopen('http://127.0.0.1:9222/json',timeout=3))
-                        page=next(x for x in pages if x.get('type')=='page' and x.get('webSocketDebuggerUrl'))
-                        return websocket.create_connection(page['webSocketDebuggerUrl'],timeout=10,suppress_origin=True)
-                    except Exception: time.sleep(1)
-                raise RuntimeError('Native WebView debugging target not available')
-            def evaluate(js):
-                ws.send(json.dumps({'id':1,'method':'Runtime.evaluate','params':{'expression':js,'returnByValue':True}}))
-                while True:
-                    r=json.loads(ws.recv())
-                    if r.get('id')==1:
-                        if 'exceptionDetails' in r.get('result',{}): raise RuntimeError('UI automation expression failed')
-                        return r.get('result',{}).get('result',{}).get('value')
-            def wait(js):
-                for _ in range(50):
-                    if evaluate(js): return
-                    time.sleep(.4)
-                raise RuntimeError('Expected screen state not reached')
-            def click(text):
-                expression="Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim().startsWith("+json.dumps(text)+"))?.click()"
-                evaluate(expression)
-            def capture(folder, name, state):
-                wait(state)
-                time.sleep(.7)
-                path=folder/(name+'.png')
-                path.write_bytes(adb('exec-out','screencap','-p'))
-                im=Image.open(path).convert('RGB')
-                assert min(im.size)>=1080 and max(im.size)<=3840 and max(im.size)*9==min(im.size)*16, im.size
-                assert len(im.resize((64,64)).getcolors(4096))>20
-                im.save(path,optimize=True)
-                print('Captured',folder.name,name,im.size,flush=True)
-            for kind,size,density in [('phoneScreenshots','1080x1920','480'),('sevenInchScreenshots','1200x2133','240'),('tenInchScreenshots','1440x2560','240')]:
-                # 1200x2133 isn't mathematically 9:16, use exact 1152x2048 instead.
-                if kind=='sevenInchScreenshots': size='1152x2048'
-                folder=output/kind; folder.mkdir(exist_ok=True)
-                adb('shell','am','force-stop',package)
-                adb('shell','pm','clear',package)
-                adb('shell','pm','grant',package,'android.permission.POST_NOTIFICATIONS')
-                adb('shell','wm','size',size)
-                adb('shell','wm','density',density)
-                adb('shell','settings','put','global','sysui_demo_allowed','1')
-                adb('shell','am','broadcast','-a','com.android.systemui.demo','-e','command','enter')
-                adb('shell','am','broadcast','-a','com.android.systemui.demo','-e','command','clock','-e','hhmm','0900')
-                adb('shell','am','start','-n',package+'/.MainActivity')
-                ws=connect()
-                capture(folder,'02-home',"!!document.querySelector('[aria-label=Home]') && document.body.innerText.includes('Try a sample song')")
-                click('Try a sample song')
-                capture(folder,'01-karaoke',"!!document.querySelector('[aria-label=\"Karaoke result\"]') && document.body.innerText.includes('Mochi Summer') && !document.querySelector('[role=tab][aria-selected=true]').disabled")
-                click('Vocals only')
-                capture(folder,'03-vocals',"document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()==='Vocals only'")
-                click('Original')
-                capture(folder,'04-original',"document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()==='Original'")
-                ws.close()
-            PY
+            python "$RUNNER_TEMP/mochi-capture.py"
       - name: Archive screenshots and contact sheet privately
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
