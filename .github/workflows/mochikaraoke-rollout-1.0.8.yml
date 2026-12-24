@@ -1,0 +1,801 @@
+name: MochiKaraoke 1.0.8 (10) Store Rollout
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/mochikaraoke-store-listing']
+    paths: ['.github/workflows/mochikaraoke-rollout-1.0.8.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mochikaraoke-store-rollout-1.0.8
+  cancel-in-progress: false
+
+jobs:
+  google-play:
+    name: Google Play 1.0.8 (10)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PACKAGE: com.revisitedlabs.mochikaraoke
+      VAULT: ntropey/revisited-builds-private
+      SRC_TAG: mochikaraoke-android
+      DST_TAG: mochikaraoke-android-1.0.8
+      EXPECTED_SHA256: f67ecf9bec4c3cec26e8399ccdedf80f52d14050f88dad61eff017bb1844a815
+      VERSION_NAME: '1.0.8'
+      VERSION_CODE: '10'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Google Play API dependencies
+        run: python -m pip install --quiet 'google-auth[requests]' requests
+
+      - name: Download signed AAB and verify SHA-256
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          gh release download "$SRC_TAG" -R "$VAULT" -p mochikaraoke-android-aab.aab -D release --clobber
+          mv release/mochikaraoke-android-aab.aab release/mochikaraoke-android-1.0.8.aab
+          echo "$EXPECTED_SHA256  release/mochikaraoke-android-1.0.8.aab" | sha256sum -c -
+          echo "$EXPECTED_SHA256  mochikaraoke-android-1.0.8.aab" > release/checksum.sha256
+          NOTES="MochiKaraoke 1.0.8 (10) signed AAB from ntropey/stem-studio feat/mochikaraoke (build run 51652571366). SHA256: $EXPECTED_SHA256"
+          if gh release view "$DST_TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$DST_TAG" -R "$VAULT" --clobber release/mochikaraoke-android-1.0.8.aab release/checksum.sha256
+            gh release edit "$DST_TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$DST_TAG" -R "$VAULT" --title "MochiKaraoke 1.0.8 (10) Android" --notes "$NOTES" release/mochikaraoke-android-1.0.8.aab release/checksum.sha256
+          fi
+
+      - name: Verify live privacy and support pages
+        run: |
+          set -euo pipefail
+          curl -fsSL --max-time 20 https://revisitedlabs.com/privacy | grep -q 'MochiKaraoke Privacy Policy'
+          curl -fsSL --max-time 20 https://revisitedlabs.com/support | grep -q 'MochiKaraoke Support'
+          echo "Live privacy and support pages verified."
+
+      - name: Upload and roll out 1.0.8 (10) to Google Play production
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          python - <<'PY'
+          import base64, hashlib, json, os
+          from pathlib import Path
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import AuthorizedSession
+
+          raw = os.environ["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"].strip()
+          info = json.loads(raw if raw.startswith("{") else base64.b64decode(raw))
+          creds = service_account.Credentials.from_service_account_info(
+              info, scopes=["https://www.googleapis.com/auth/androidpublisher"]
+          )
+          s = AuthorizedSession(creds)
+          host = "https://androidpublisher.googleapis.com"
+          package = os.environ["PACKAGE"]
+          version_name = os.environ["VERSION_NAME"]
+          version_code = int(os.environ["VERSION_CODE"])
+          base = f"/androidpublisher/v3/applications/{package}/edits"
+          aab = Path("release/mochikaraoke-android-1.0.8.aab")
+          with aab.open("rb") as f:
+              digest = hashlib.file_digest(f, "sha256").hexdigest()
+          assert digest == os.environ["EXPECTED_SHA256"].lower(), "AAB SHA-256 mismatch"
+
+          release_notes = (
+              "Improved iOS and Android audio playback mixing, non-fatal playback sync, "
+              "interactive seek bar, faster model verification caching, and reliability fixes."
+          )
+          report = {
+              "versionName": version_name,
+              "versionCode": version_code,
+              "sha256": digest,
+          }
+
+          def save():
+              Path("release/play-release-status.json").write_text(json.dumps(report, indent=2))
+
+          def req(method, path, **kw):
+              r = s.request(method, host + path, timeout=kw.pop("timeout", 120), **kw)
+              print(method, path.rsplit("/", 1)[-1] if ":" not in path else path.rsplit(":", 1)[-1], r.status_code, flush=True)
+              if not r.ok:
+                  try:
+                      err = r.json().get("error", {})
+                  except ValueError:
+                      err = {"message": r.text[:1000]}
+                  return None, {"http": r.status_code, "error": err}
+              return (r.json() if r.content else {}), None
+
+          def must(method, path, **kw):
+              data, err = req(method, path, **kw)
+              if err is not None:
+                  report["error"] = err
+                  save()
+                  raise SystemExit(f"Google Play {method} failed (HTTP {err['http']}): {err['error'].get('message', '')}")
+              return data
+
+          def attempt_stage(target_status):
+              edit = must("POST", base, json={})["id"]
+              committed = False
+              try:
+                  p = f"{base}/{edit}"
+                  tracks = must("GET", f"{p}/tracks").get("tracks", [])
+                  prod = next((t for t in tracks if t.get("track") == "production"), None)
+                  if prod is None:
+                      raise SystemExit("Production track not found")
+                  highest = max(
+                      (int(c) for t in tracks for rel in t.get("releases", []) for c in rel.get("versionCodes", [])),
+                      default=0,
+                  )
+                  report["highestExistingBefore"] = highest
+                  if highest > version_code:
+                      raise SystemExit(f"Existing versionCode {highest} > {version_code}; refusing rollback")
+
+                  listing = must("GET", f"{p}/listings/en-US")
+                  assert listing.get("title") == "MochiKaraoke: Vocal Remover", f"Unexpected title: {listing.get('title')!r}"
+                  counts = {
+                      t: len(must("GET", f"{p}/listings/en-US/{t}").get("images", []))
+                      for t in ("icon", "featureGraphic", "phoneScreenshots", "sevenInchScreenshots", "tenInchScreenshots")
+                  }
+                  report["listingImages"] = counts
+                  assert counts["icon"] >= 1 and counts["featureGraphic"] >= 1
+                  assert all(counts[t] >= 4 for t in ("phoneScreenshots", "sevenInchScreenshots", "tenInchScreenshots"))
+
+                  bundles = must("GET", f"{p}/bundles").get("bundles", [])
+                  existing = next((b for b in bundles if int(b.get("versionCode", -1)) == version_code), None)
+                  if existing:
+                      assert existing.get("sha256", "").lower() == digest, "Version 10 exists with different SHA-256"
+                      print("Reusing already-uploaded bundle versionCode 10")
+                  else:
+                      with aab.open("rb") as f:
+                          uploaded = must(
+                              "POST",
+                              f"/upload{p}/bundles",
+                              params={"uploadType": "media"},
+                              headers={"Content-Type": "application/octet-stream"},
+                              data=f,
+                              timeout=1200,
+                          )
+                      assert int(uploaded["versionCode"]) == version_code
+                      assert uploaded["sha256"].lower() == digest
+
+                  rel_body = {
+                      "track": "production",
+                      "releases": [
+                          {
+                              "name": f"MochiKaraoke {version_name}",
+                              "versionCodes": [str(version_code)],
+                              "status": target_status,
+                              "releaseNotes": [{"language": "en-US", "text": release_notes}],
+                          }
+                      ],
+                  }
+                  updated = must("PUT", f"{p}/tracks/production", json=rel_body)
+                  assert any(
+                      str(version_code) in r.get("versionCodes", []) and r.get("status") == target_status
+                      for r in updated.get("releases", [])
+                  )
+
+                  _, val_err = req("POST", f"{p}:validate")
+                  if val_err is not None:
+                      return False, val_err
+
+                  _, commit_err = req("POST", f"{p}:commit")
+                  if commit_err is not None:
+                      return False, commit_err
+
+                  committed = True
+                  return True, None
+              finally:
+                  if not committed:
+                      req("DELETE", f"{base}/{edit}")
+
+          ok, err = attempt_stage("completed")
+          if ok:
+              committed_status = "completed"
+              report["note"] = "Committed to Google Play production at status=completed."
+          else:
+              msg = json.dumps(err.get("error", {})).lower()
+              report["completedAttemptError"] = err
+              if err["http"] == 400 and ("draft" in msg or "first" in msg or "changesnotsentforreview" in msg):
+                  print("Play rejected completed status on first-release/draft app; falling back to status=draft...", flush=True)
+                  ok2, err2 = attempt_stage("draft")
+                  if not ok2:
+                      report["error"] = err2
+                      save()
+                      raise SystemExit(f"Google Play draft fallback failed: {err2}")
+                  committed_status = "draft"
+                  report["note"] = (
+                      "Play Console rejected status=completed (draft/first-release app). "
+                      "Signed 1.0.8 (10) is committed as production draft replacing prior draft."
+                  )
+              else:
+                  report["error"] = err
+                  save()
+                  raise SystemExit(f"Google Play completed release failed: {err}")
+
+          # Verify committed state in a fresh read-only edit.
+          check = must("POST", base, json={})["id"]
+          try:
+              track = must("GET", f"{base}/{check}/tracks/production")
+              matched = next(
+                  (r for r in track.get("releases", []) if str(version_code) in r.get("versionCodes", [])),
+                  None,
+              )
+              assert matched is not None and matched.get("status") == committed_status, f"Verification mismatch: {track}"
+              report["committedStatus"] = committed_status
+              report["verifiedRelease"] = matched
+              save()
+              print(f"GOOGLE PLAY VERIFIED: {version_name} ({version_code}) status={committed_status}")
+          finally:
+              req("DELETE", f"{base}/{check}")
+          PY
+
+      - name: Archive Play status in private vault
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          test -f release/play-release-status.json || exit 0
+          cat release/play-release-status.json
+          gh release upload "$DST_TAG" -R "$VAULT" release/play-release-status.json --clobber
+
+  app-store-connect:
+    name: App Store Connect 1.0.8 (10)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BUNDLE_ID: com.revisitedlabs.mochikaraoke
+      IAP_PRODUCT_ID: mochikaraoke_full
+      VERSION_NAME: '1.0.8'
+      BUILD_NUMBER: '10'
+      VAULT: ntropey/revisited-builds-private
+      VAULT_TAG: mochikaraoke-ios
+    steps:
+      - name: Clone stem-studio feat/mochikaraoke for iOS screenshots
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          git clone --depth 1 --branch feat/mochikaraoke "https://x-access-token:${GH_TOKEN}@github.com/ntropey/stem-studio.git" app_src
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install ASC API dependencies
+        run: python -m pip install --quiet pyjwt cryptography requests
+
+      - name: Prepare App Store Connect API key
+        env:
+          KEY_BASE64: ${{ secrets.KEY_BASE64 }}
+        run: |
+          echo -n "$KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Configure metadata, screenshots, attach build 10, and submit for review
+        env:
+          ASC_KEY_ID: ${{ secrets.KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+        run: |
+          mkdir -p release
+          python - <<'PY'
+          import hashlib, json, os, time
+          from pathlib import Path
+          import jwt, requests
+
+          ASC_BASE = "https://api.appstoreconnect.apple.com"
+          BUNDLE_ID = os.environ["BUNDLE_ID"]
+          IAP_PRODUCT_ID = os.environ["IAP_PRODUCT_ID"]
+          VERSION_NAME = os.environ["VERSION_NAME"]
+          BUILD_NUMBER = os.environ["BUILD_NUMBER"]
+          LOCALE = "en-US"
+          EDITABLE_STATES = {
+              "PREPARE_FOR_SUBMISSION",
+              "DEVELOPER_REJECTED",
+              "REJECTED",
+              "METADATA_REJECTED",
+              "INVALID_BINARY",
+          }
+
+          key = Path(os.environ["ASC_KEY_PATH"]).read_text(encoding="utf-8")
+          now = int(time.time())
+          token = jwt.encode(
+              {"iss": os.environ["ASC_ISSUER_ID"].strip(), "iat": now - 30, "exp": now + 1200, "aud": "appstoreconnect-v1"},
+              key,
+              algorithm="ES256",
+              headers={"kid": os.environ["ASC_KEY_ID"].strip()},
+          )
+          session = requests.Session()
+          session.headers["Authorization"] = f"Bearer {token}"
+          session.headers["Accept"] = "application/json"
+
+          report = {
+              "bundleId": BUNDLE_ID,
+              "versionName": VERSION_NAME,
+              "buildNumber": BUILD_NUMBER,
+              "steps": [],
+              "submitted": False,
+          }
+
+          def save():
+              Path("release/asc-release-status.json").write_text(json.dumps(report, indent=2))
+
+          def req(method, path, allow_error=False, **kw):
+              last = None
+              for attempt in range(5):
+                  last = session.request(method, ASC_BASE + path, timeout=120, **kw)
+                  if last.status_code < 500:
+                      break
+                  time.sleep(3 * (attempt + 1))
+              data = last.json() if last.content else {}
+              if last.status_code >= 400:
+                  if allow_error:
+                      return None, {"http": last.status_code, "body": data}
+                  raise RuntimeError(f"{method} {path} -> HTTP {last.status_code}: {last.text[:1500]}")
+              return data, None
+
+          def must(method, path, **kw):
+              data, _ = req(method, path, allow_error=False, **kw)
+              return data
+
+          def main():
+              apps = must("GET", "/v1/apps", params={"filter[bundleId]": BUNDLE_ID}).get("data", [])
+              if not apps:
+                  raise RuntimeError(f"No ASC app found for bundleId={BUNDLE_ID}")
+              app = apps[0]
+              app_id = app["id"]
+              report["appId"] = app_id
+              report["appName"] = app.get("attributes", {}).get("name")
+              print(f"[asc] app={report['appName']} ({app_id})", flush=True)
+
+              versions = must("GET", f"/v1/apps/{app_id}/appStoreVersions", params={"filter[platform]": "IOS", "limit": 50}).get("data", [])
+              has_live = any(
+                  v.get("attributes", {}).get("appStoreState") in {"READY_FOR_SALE", "READY_FOR_DISTRIBUTION"}
+                  for v in versions
+              )
+              report["hasLiveVersion"] = has_live
+              print(f"[asc] versions={[(v['attributes'].get('versionString'), v['attributes'].get('appStoreState')) for v in versions]}", flush=True)
+
+              # Cancel any open review submissions so the version is editable.
+              subs = must("GET", "/v1/reviewSubmissions", params={"filter[app]": app_id, "filter[platform]": "IOS", "limit": 50}).get("data", [])
+              for sub in subs:
+                  state = sub.get("attributes", {}).get("state")
+                  if state in {"WAITING_FOR_REVIEW", "READY_FOR_REVIEW", "UNRESOLVED_ISSUES"}:
+                      print(f"[asc] cancelling open reviewSubmission {sub['id']} ({state})", flush=True)
+                      _, cerr = req(
+                          "PATCH",
+                          f"/v1/reviewSubmissions/{sub['id']}",
+                          allow_error=True,
+                          json={"data": {"type": "reviewSubmissions", "id": sub["id"], "attributes": {"canceled": True}}},
+                      )
+                      if cerr is None:
+                          for _ in range(12):
+                              cur = must("GET", f"/v1/reviewSubmissions/{sub['id']}")["data"]["attributes"].get("state")
+                              if cur in {"COMPLETE", "CANCELED", "CANCELING"}:
+                                  break
+                              time.sleep(3)
+                      else:
+                          print(f"[asc] cancel returned {cerr}", flush=True)
+
+              versions = must("GET", f"/v1/apps/{app_id}/appStoreVersions", params={"filter[platform]": "IOS", "limit": 50}).get("data", [])
+              target = next((v for v in versions if v.get("attributes", {}).get("versionString") == VERSION_NAME), None)
+              if target is None:
+                  editable = next((v for v in versions if v.get("attributes", {}).get("appStoreState") in EDITABLE_STATES), None)
+                  if editable:
+                      old_ver = editable["attributes"].get("versionString")
+                      target = must(
+                          "PATCH",
+                          f"/v1/appStoreVersions/{editable['id']}",
+                          json={
+                              "data": {
+                                  "type": "appStoreVersions",
+                                  "id": editable["id"],
+                                  "attributes": {
+                                      "versionString": VERSION_NAME,
+                                      "copyright": "2026 Revisited Labs",
+                                      "releaseType": "AFTER_APPROVAL",
+                                  },
+                              }
+                          },
+                      )["data"]
+                      print(f"[asc] renamed editable version {old_ver} -> {VERSION_NAME} ({target['id']})", flush=True)
+                  else:
+                      target = must(
+                          "POST",
+                          "/v1/appStoreVersions",
+                          json={
+                              "data": {
+                                  "type": "appStoreVersions",
+                                  "attributes": {
+                                      "platform": "IOS",
+                                      "versionString": VERSION_NAME,
+                                      "copyright": "2026 Revisited Labs",
+                                      "releaseType": "AFTER_APPROVAL",
+                                  },
+                                  "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
+                              }
+                          },
+                      )["data"]
+                      print(f"[asc] created version {VERSION_NAME} ({target['id']})", flush=True)
+              else:
+                  target = must(
+                      "PATCH",
+                      f"/v1/appStoreVersions/{target['id']}",
+                      json={
+                          "data": {
+                              "type": "appStoreVersions",
+                              "id": target["id"],
+                              "attributes": {
+                                  "copyright": "2026 Revisited Labs",
+                                  "releaseType": "AFTER_APPROVAL",
+                              },
+                          }
+                      },
+                  )["data"]
+                  print(f"[asc] updated existing version {VERSION_NAME} ({target['id']})", flush=True)
+
+              version_id = target["id"]
+              report["versionId"] = version_id
+              report["versionStateBeforeSubmit"] = target.get("attributes", {}).get("appStoreState")
+
+              # Update appInfoLocalization (en-US).
+              app_infos = must("GET", f"/v1/apps/{app_id}/appInfos").get("data", [])
+              def info_state(x):
+                  a = x.get("attributes", {})
+                  return a.get("state") or a.get("appStoreState")
+              app_info = next((x for x in app_infos if info_state(x) != "READY_FOR_DISTRIBUTION"), app_infos[0])
+              info_locs = must("GET", f"/v1/appInfos/{app_info['id']}/appInfoLocalizations").get("data", [])
+              info_loc = next((x for x in info_locs if x.get("attributes", {}).get("locale") == LOCALE), None)
+              info_attrs = {
+                  "name": "MochiKaraoke: Vocal Remover",
+                  "subtitle": "Karaoke maker, no subscription",
+                  "privacyPolicyUrl": "https://revisitedlabs.com/privacy#mochikaraoke",
+              }
+              if info_loc:
+                  must(
+                      "PATCH",
+                      f"/v1/appInfoLocalizations/{info_loc['id']}",
+                      json={"data": {"type": "appInfoLocalizations", "id": info_loc["id"], "attributes": info_attrs}},
+                  )
+              else:
+                  info_attrs["locale"] = LOCALE
+                  must(
+                      "POST",
+                      "/v1/appInfoLocalizations",
+                      json={
+                          "data": {
+                              "type": "appInfoLocalizations",
+                              "attributes": info_attrs,
+                              "relationships": {"appInfo": {"data": {"type": "appInfos", "id": app_info["id"]}}},
+                          }
+                      },
+                  )
+              report["steps"].append("appInfoLocalization updated")
+
+              # Update appStoreVersionLocalization (en-US) with accurate 100% on-device v1 copy.
+              ver_locs = must("GET", f"/v1/appStoreVersions/{version_id}/appStoreVersionLocalizations").get("data", [])
+              ver_loc = next((x for x in ver_locs if x.get("attributes", {}).get("locale") == LOCALE), None)
+              description = (
+                  "Turn any song on your phone into karaoke or a clean vocal take. One tap. No account. No subscription.\n\n"
+                  "HOW IT WORKS\n"
+                  "1. Pick a song you own — MP3, M4A, WAV, or FLAC — or try the instant bundled sample song.\n"
+                  "2. Preview 45 seconds free. Everything runs right on your phone — nothing is uploaded. "
+                  "Switch between Karaoke, Vocals only, and Original mixes, blend guide vocals back in with the slider, "
+                  "and scrub to any part of the track.\n"
+                  "3. Like what you hear? Unlock full-length songs once — yours forever, processed right on your phone.\n\n"
+                  "FREE PREVIEW\n"
+                  "• 45 seconds of karaoke with the lead vocals removed\n"
+                  "• Switch to Vocals only for an a cappella take or blend Guide Vocals back in\n"
+                  "• Interactive scrub bar to jump anywhere in your track\n"
+                  "• Instant bundled sample song — no waiting to try it\n"
+                  "• Optional Mochi Squish fidget while your song processes\n"
+                  "• Runs on your phone — your audio is never uploaded\n"
+                  "• No account. No ads. No subscription.\n\n"
+                  "UNLOCK FULL SONGS — ONE PAYMENT\n"
+                  "• Full-length songs — no 45-second limit\n"
+                  "• Processed right on your device\n"
+                  "• Yours forever. No recurring charges.\n\n"
+                  "GOOD TO KNOW\n"
+                  "• All audio processing runs on your phone. User audio is never uploaded.\n"
+                  "• The first real song downloads the AI separation model once over HTTPS.\n"
+                  "• Works with DRM-free MP3, M4A, WAV, and FLAC files you own or have permission to use.\n"
+                  "• Protected streaming files are not supported.\n"
+                  "• No account, no ads, no subscription."
+              )
+              ver_attrs = {
+                  "promotionalText": "Turn any song you own into karaoke or a vocals-only take. Free 45-second preview and one-time full-song unlock run right on your phone — no account, no subscription.",
+                  "keywords": "acapella,acappella,instrumental,splitter,backing,cut,isolate,ai,sing,cover,voice,mp3,music,pop,song",
+                  "supportUrl": "https://revisitedlabs.com/support#mochikaraoke",
+                  "description": description,
+              }
+              if has_live:
+                  ver_attrs["whatsNew"] = "Improved audio playback mixing, non-fatal playback sync, interactive seek bar, faster model verification caching, and reliability fixes."
+              if ver_loc:
+                  loc_id = ver_loc["id"]
+                  must(
+                      "PATCH",
+                      f"/v1/appStoreVersionLocalizations/{loc_id}",
+                      json={"data": {"type": "appStoreVersionLocalizations", "id": loc_id, "attributes": ver_attrs}},
+                  )
+              else:
+                  ver_attrs["locale"] = LOCALE
+                  loc_id = must(
+                      "POST",
+                      "/v1/appStoreVersionLocalizations",
+                      json={
+                          "data": {
+                              "type": "appStoreVersionLocalizations",
+                              "attributes": ver_attrs,
+                              "relationships": {"appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}}},
+                          }
+                      },
+                  )["data"]["id"]
+              report["steps"].append("appStoreVersionLocalization updated")
+
+              # Update review detail notes if record already exists (never invent contact phone).
+              review_notes = (
+                  "MochiKaraoke turns a song the user already owns into karaoke or a vocals-only take.\n\n"
+                  "Tap 'Try a sample song' on the home screen for instant offline playback, or tap 'Choose a song' "
+                  "to split any DRM-free MP3/M4A/WAV/FLAC file on-device (the first real song downloads the AI model "
+                  "once over HTTPS; user audio never leaves the device). 'Unlock the full song' is a one-time "
+                  "non-consumable StoreKit purchase (mochikaraoke_full) with Restore Purchase available in Settings "
+                  "and on the unlock sheet. No account, no ads, no subscription."
+              )
+              rd, rd_err = req("GET", f"/v1/appStoreVersions/{version_id}/appStoreReviewDetail", allow_error=True)
+              if rd_err is None and rd and rd.get("data"):
+                  rd_id = rd["data"]["id"]
+                  must(
+                      "PATCH",
+                      f"/v1/appStoreReviewDetails/{rd_id}",
+                      json={"data": {"type": "appStoreReviewDetails", "id": rd_id, "attributes": {"demoAccountRequired": False, "notes": review_notes}}},
+                  )
+                  report["steps"].append("appStoreReviewDetail notes updated")
+              else:
+                  report["reviewDetailNote"] = "appStoreReviewDetail does not exist yet; configure contact info in App Store Connect."
+
+              # Upload screenshots (4 iPhone 1320x2868 + 4 iPad 2064x2752).
+              def ensure_set(display_type):
+                  sets = must("GET", f"/v1/appStoreVersionLocalizations/{loc_id}/appScreenshotSets", params={"limit": 50}).get("data", [])
+                  for s in sets:
+                      if s.get("attributes", {}).get("screenshotDisplayType") == display_type:
+                          return s["id"], None
+                  created, cerr = req(
+                      "POST",
+                      "/v1/appScreenshotSets",
+                      allow_error=True,
+                      json={
+                          "data": {
+                              "type": "appScreenshotSets",
+                              "attributes": {"screenshotDisplayType": display_type},
+                              "relationships": {"appStoreVersionLocalization": {"data": {"type": "appStoreVersionLocalizations", "id": loc_id}}},
+                          }
+                      },
+                  )
+                  if cerr is not None:
+                      return None, cerr
+                  return created["data"]["id"], None
+
+              def upload_dir(display_types, directory):
+                  pngs = sorted(Path(directory).glob("*.png"))
+                  if not pngs:
+                      raise RuntimeError(f"No PNGs in {directory}")
+                  last_err = None
+                  for dtype in display_types:
+                      set_id, serr = ensure_set(dtype)
+                      if serr is not None:
+                          last_err = serr
+                          continue
+                      existing = must("GET", f"/v1/appScreenshotSets/{set_id}/appScreenshots", params={"limit": 50}).get("data", [])
+                      for item in existing:
+                          must("DELETE", f"/v1/appScreenshots/{item['id']}")
+                      uploaded_ids = []
+                      failed_dtype = False
+                      for path in pngs:
+                          raw = path.read_bytes()
+                          md5_hex = hashlib.md5(raw).hexdigest()
+                          res, rerr = req(
+                              "POST",
+                              "/v1/appScreenshots",
+                              allow_error=True,
+                              json={
+                                  "data": {
+                                      "type": "appScreenshots",
+                                      "attributes": {"fileSize": len(raw), "fileName": path.name},
+                                      "relationships": {"appScreenshotSet": {"data": {"type": "appScreenshotSets", "id": set_id}}},
+                                  }
+                              },
+                          )
+                          if rerr is not None:
+                              last_err = rerr
+                              failed_dtype = True
+                              break
+                          shot = res["data"]
+                          shot_id = shot["id"]
+                          for op in shot["attributes"].get("uploadOperations", []):
+                              chunk = raw[op["offset"]:op["offset"] + op["length"]]
+                              headers = {h["name"]: h["value"] for h in op.get("requestHeaders", [])}
+                              resp = requests.request(op["method"], op["url"], data=chunk, headers=headers, timeout=120)
+                              if resp.status_code >= 400:
+                                  raise RuntimeError(f"Chunk upload failed for {path.name}: HTTP {resp.status_code}")
+                          must(
+                              "PATCH",
+                              f"/v1/appScreenshots/{shot_id}",
+                              json={"data": {"type": "appScreenshots", "id": shot_id, "attributes": {"uploaded": True, "sourceFileChecksum": md5_hex}}},
+                          )
+                          uploaded_ids.append(shot_id)
+                      if failed_dtype:
+                          continue
+                      pending = set(uploaded_ids)
+                      deadline = time.time() + 300
+                      failed_processing = False
+                      while pending:
+                          for sid in list(pending):
+                              info = must("GET", f"/v1/appScreenshots/{sid}")["data"]
+                              state = info.get("attributes", {}).get("assetDeliveryState", {}).get("state")
+                              if state == "COMPLETE":
+                                  pending.remove(sid)
+                              elif state == "FAILED":
+                                  errs = info.get("attributes", {}).get("assetDeliveryState", {}).get("errors")
+                                  last_err = {"processingFailed": errs}
+                                  failed_processing = True
+                                  pending.clear()
+                                  break
+                          if pending:
+                              if time.time() > deadline:
+                                  raise RuntimeError(f"Screenshot processing timed out: {sorted(pending)}")
+                              time.sleep(5)
+                      if not failed_processing:
+                          print(f"[asc] uploaded {len(pngs)} screenshots to {dtype}", flush=True)
+                          report["steps"].append(f"{dtype}: {len(pngs)} screenshots COMPLETE")
+                          return
+                  raise RuntimeError(f"Could not upload screenshots from {directory}: {last_err}")
+
+              shot_root = Path("app_src/Apps/MochiKaraoke/brand-kit/store/screenshots/ios")
+              upload_dir(["APP_IPHONE_67", "APP_IPHONE_69"], shot_root / "iphone")
+              upload_dir(["APP_IPAD_PRO_3GEN_129"], shot_root / "ipad")
+
+              # Wait for VALID build 10 (1.0.8) and attach.
+              deadline = time.time() + 900
+              build = None
+              while True:
+                  resp = must(
+                      "GET",
+                      "/v1/builds",
+                      params={"filter[app]": app_id, "filter[version]": BUILD_NUMBER, "include": "preReleaseVersion", "limit": 50},
+                  )
+                  prv_by_id = {
+                      i["id"]: i.get("attributes", {}).get("version")
+                      for i in resp.get("included", [])
+                      if i.get("type") == "preReleaseVersions"
+                  }
+                  matching = []
+                  for b in resp.get("data", []):
+                      prv_id = b.get("relationships", {}).get("preReleaseVersion", {}).get("data", {}).get("id")
+                      if prv_by_id.get(prv_id) in (None, VERSION_NAME):
+                          matching.append(b)
+                  valid = next((b for b in matching if b.get("attributes", {}).get("processingState") == "VALID"), None)
+                  if valid:
+                      build = valid
+                      break
+                  states = [b.get("attributes", {}).get("processingState") for b in matching]
+                  if time.time() > deadline:
+                      raise RuntimeError(f"Build {BUILD_NUMBER} ({VERSION_NAME}) did not become VALID in time (states={states})")
+                  print(f"[asc] waiting for VALID build {BUILD_NUMBER} ({VERSION_NAME}); states={states}", flush=True)
+                  time.sleep(20)
+
+              if build.get("attributes", {}).get("usesNonExemptEncryption") is None:
+                  must(
+                      "PATCH",
+                      f"/v1/builds/{build['id']}",
+                      json={"data": {"type": "builds", "id": build["id"], "attributes": {"usesNonExemptEncryption": False}}},
+                  )
+              must(
+                  "PATCH",
+                  f"/v1/appStoreVersions/{version_id}/relationships/build",
+                  json={"data": {"type": "builds", "id": build["id"]}},
+              )
+              report["attachedBuildId"] = build["id"]
+              report["steps"].append(f"attached build {BUILD_NUMBER} ({build['id']})")
+              print(f"[asc] attached build {BUILD_NUMBER} ({build['id']})", flush=True)
+
+              # Inspect IAP mochikaraoke_full.
+              iaps = must("GET", f"/v1/apps/{app_id}/inAppPurchasesV2", params={"limit": 50}).get("data", [])
+              iap = next((x for x in iaps if x.get("attributes", {}).get("productId") == IAP_PRODUCT_ID), None)
+              iap_state = iap.get("attributes", {}).get("state") if iap else None
+              report["iap"] = {"productId": IAP_PRODUCT_ID, "found": bool(iap), "state": iap_state}
+              print(f"[asc] IAP {IAP_PRODUCT_ID}: found={bool(iap)} state={iap_state}", flush=True)
+
+              # Create reviewSubmission and bundle version (+ IAP if first version & READY_TO_SUBMIT).
+              sub = must(
+                  "POST",
+                  "/v1/reviewSubmissions",
+                  json={"data": {"type": "reviewSubmissions", "attributes": {"platform": "IOS"}, "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}},
+              )["data"]
+              sub_id = sub["id"]
+              report["reviewSubmissionId"] = sub_id
+
+              _, ver_item_err = req(
+                  "POST",
+                  "/v1/reviewSubmissionItems",
+                  allow_error=True,
+                  json={
+                      "data": {
+                          "type": "reviewSubmissionItems",
+                          "relationships": {
+                              "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub_id}},
+                              "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}},
+                          },
+                      }
+                  },
+              )
+              if ver_item_err is not None:
+                  report["versionAttachError"] = ver_item_err
+                  print(f"[asc] attaching version failed: {ver_item_err}", flush=True)
+              else:
+                  report["steps"].append("version attached to reviewSubmission")
+
+              if iap and iap_state == "READY_TO_SUBMIT" and not has_live:
+                  _, iap_item_err = req(
+                      "POST",
+                      "/v1/reviewSubmissionItems",
+                      allow_error=True,
+                      json={
+                          "data": {
+                              "type": "reviewSubmissionItems",
+                              "relationships": {
+                                  "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub_id}},
+                                  "inAppPurchaseV2": {"data": {"type": iap["type"], "id": iap["id"]}},
+                              },
+                          }
+                      },
+                  )
+                  if iap_item_err is not None:
+                      report["iapAttachError"] = iap_item_err
+                      print(f"[asc] attaching IAP failed: {iap_item_err}", flush=True)
+                  else:
+                      report["steps"].append("IAP bundled into reviewSubmission")
+
+              _, submit_err = req(
+                  "PATCH",
+                  f"/v1/reviewSubmissions/{sub_id}",
+                  allow_error=True,
+                  json={"data": {"type": "reviewSubmissions", "id": sub_id, "attributes": {"submitted": True}}},
+              )
+              if submit_err is None:
+                  report["submitted"] = True
+                  report["steps"].append("reviewSubmission submitted")
+                  time.sleep(3)
+                  final_sub = must("GET", f"/v1/reviewSubmissions/{sub_id}", params={"include": "items"})["data"]
+                  report["finalSubmissionState"] = final_sub.get("attributes", {}).get("state")
+                  print(f"[asc] SUBMITTED! state={report['finalSubmissionState']}", flush=True)
+              else:
+                  report["submitted"] = False
+                  report["submitError"] = submit_err
+                  print(f"[asc] Apple rejected automatic submission: HTTP {submit_err['http']}", flush=True)
+
+              final_ver = must("GET", f"/v1/appStoreVersions/{version_id}")["data"]
+              report["finalVersionState"] = final_ver.get("attributes", {}).get("appStoreState")
+              save()
+
+          try:
+              main()
+          except Exception as exc:
+              report["fatalError"] = str(exc)
+              save()
+              raise
+          PY
+
+      - name: Archive ASC status in private vault
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          test -f release/asc-release-status.json || exit 0
+          cat release/asc-release-status.json
+          if gh release view "$VAULT_TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$VAULT_TAG" -R "$VAULT" release/asc-release-status.json --clobber
+          fi
