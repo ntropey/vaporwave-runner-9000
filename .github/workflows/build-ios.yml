@@ -350,6 +350,23 @@ jobs:
               ;;
           esac
 
+      - name: Prepare ONNX Runtime xcframework (MochiKaraoke)
+        if: inputs.target_app == 'mochikaraoke'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          ORT_DIR="$RUNNER_TEMP/ort"
+          mkdir -p "$ORT_DIR"
+          gh release download 1.24.2-binaries -R sigarone/onnxruntime-spm \
+            -p "pod-onnxruntime-1.24.2.zip" -D "$ORT_DIR" --clobber
+          echo "f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54  $ORT_DIR/pod-onnxruntime-1.24.2.zip" | shasum -a 256 -c -
+          DEST="app_src/Apps/MochiKaraoke/app/ios/App/OnnxRuntimeSPM"
+          rm -rf "$DEST/onnxruntime.xcframework"
+          unzip -q "$ORT_DIR/pod-onnxruntime-1.24.2.zip" "onnxruntime.xcframework/*" -d "$DEST"
+          test -d "$DEST/onnxruntime.xcframework"
+          echo "Staged local ONNX Runtime xcframework."
+
       - name: Check Out Runner Scripts
         uses: actions/checkout@v4
         with:
