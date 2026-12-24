@@ -18,6 +18,7 @@ on:
           - 'midi-companion'
           - 'mockingboard-revisited'
           - 'dolce-colore'
+          - 'mochikaraoke'
       branch:
         description: 'Git branch (gatitasing: use feat/gatita-sing-v3 on ntropey/stem-studio)'
         required: true
@@ -162,6 +163,13 @@ jobs:
               PROV_SECRET="${{ secrets.PROV_DOLCE_COLORE }}"
               BUILD_TYPE="dolce-colore"
               ;;
+            "mochikaraoke")
+              REPO="ntropey/stem-studio"
+              BUNDLE_ID="com.revisitedlabs.mochikaraoke"
+              WORKSPACE_PATH="Apps/MochiKaraoke/app/ios/App/App.xcodeproj"
+              PROV_SECRET="${{ secrets.PROV_MOCHIKARAOKE }}"
+              BUILD_TYPE="mochikaraoke"
+              ;;
             *)
               echo "Unknown app: $APP"
               exit 1
@@ -304,6 +312,19 @@ jobs:
               ls -lh weights/ddcolor-tiny-mobile.onnx
               cd frontend
               npm ci || npm install
+              npm run build
+              npx cap sync ios
+              ;;
+            "mochikaraoke")
+              if [ -n "$BUILD_NUMBER" ]; then
+                sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" Apps/MochiKaraoke/app/ios/App/App.xcodeproj/project.pbxproj
+              fi
+              mkdir -p Apps/MochiKaraoke/app/weights
+              echo "Downloading HTDemucs FP16 ONNX weights for MochiKaraoke..."
+              gh release download v1.1.0 -p "htdemucs_fp16weights_pruned.onnx" -D Apps/MochiKaraoke/app/weights -R ntropey/stem-studio
+              ls -lh Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx
+              cd Apps/MochiKaraoke/app
+              npm install --no-audit --no-fund
               npm run build
               npx cap sync ios
               ;;
