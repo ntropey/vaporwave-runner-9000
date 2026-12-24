@@ -1,0 +1,541 @@
+name: MochiKaraoke Provision ASC IAP (mochikaraoke_full)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/mochikaraoke-store-listing']
+    paths: ['.github/workflows/mochikaraoke-provision-iap.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mochikaraoke-provision-iap
+  cancel-in-progress: false
+
+jobs:
+  provision-iap:
+    name: Provision mochikaraoke_full IAP in App Store Connect
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PACKAGE: com.revisitedlabs.mochikaraoke
+      BUNDLE_ID: com.revisitedlabs.mochikaraoke
+      IAP_PRODUCT_ID: mochikaraoke_full
+      DEFAULT_USD_PRICE: '7.99'
+      VAULT: ntropey/revisited-builds-private
+      VAULT_TAG: mochikaraoke-ios
+    steps:
+      - name: Clone stem-studio feat/mochikaraoke for unlock screenshot
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          git clone --depth 1 --branch feat/mochikaraoke "https://x-access-token:${GH_TOKEN}@github.com/ntropey/stem-studio.git" app_src
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: python -m pip install --quiet pyjwt cryptography requests pillow 'google-auth[requests]'
+
+      - name: Prepare App Store Connect API key
+        env:
+          KEY_BASE64: ${{ secrets.KEY_BASE64 }}
+        run: |
+          echo -n "$KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: Create and configure mochikaraoke_full IAP
+        env:
+          ASC_KEY_ID: ${{ secrets.KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          mkdir -p release
+          python - <<'PY'
+          import base64, hashlib, json, os, time
+          from pathlib import Path
+          import jwt, requests
+          from PIL import Image
+
+          ASC_BASE = "https://api.appstoreconnect.apple.com"
+          BUNDLE_ID = os.environ["BUNDLE_ID"]
+          PACKAGE = os.environ["PACKAGE"]
+          IAP_PRODUCT_ID = os.environ["IAP_PRODUCT_ID"]
+          DEFAULT_USD = float(os.environ["DEFAULT_USD_PRICE"])
+
+          report = {
+              "bundleId": BUNDLE_ID,
+              "productId": IAP_PRODUCT_ID,
+              "steps": [],
+          }
+
+          def save():
+              Path("release/asc-iap-status.json").write_text(json.dumps(report, indent=2))
+
+          # 1. Read Google Play US price for parity check (read-only, non-fatal).
+          play_usd = None
+          try:
+              raw_play = os.environ.get("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON", "").strip()
+              if raw_play:
+                  from google.oauth2 import service_account
+                  from google.auth.transport.requests import AuthorizedSession
+                  info = json.loads(raw_play if raw_play.startswith("{") else base64.b64decode(raw_play))
+                  creds = service_account.Credentials.from_service_account_info(
+                      info, scopes=["https://www.googleapis.com/auth/androidpublisher"]
+                  )
+                  ps = AuthorizedSession(creds)
+                  pr = ps.get(
+                      f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE}/oneTimeProducts/{IAP_PRODUCT_ID}",
+                      timeout=60,
+                  )
+                  report["playProductHttp"] = pr.status_code
+                  if pr.ok:
+                      pdata = pr.json()
+                      def find_us_price(node):
+                          if isinstance(node, dict):
+                              if node.get("regionCode") == "US" and isinstance(node.get("price"), dict):
+                                  p = node["price"]
+                                  units = int(p.get("units", 0) or 0)
+                                  nanos = int(p.get("nanos", 0) or 0)
+                                  return round(units + nanos / 1e9, 2)
+                              for v in node.values():
+                                  found = find_us_price(v)
+                                  if found is not None:
+                                      return found
+                          elif isinstance(node, list):
+                              for item in node:
+                                  found = find_us_price(item)
+                                  if found is not None:
+                                      return found
+                          return None
+                      play_usd = find_us_price(pdata)
+                      if play_usd is None:
+                          # Fallback check legacy inappproducts endpoint if needed.
+                          pr2 = ps.get(
+                              f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE}/inappproducts/{IAP_PRODUCT_ID}",
+                              timeout=60,
+                          )
+                          if pr2.ok:
+                              dp = pr2.json().get("defaultPrice", {})
+                              if dp.get("priceMicros"):
+                                  play_usd = round(int(dp["priceMicros"]) / 1e6, 2)
+          except Exception as exc:
+              report["playPriceLookupNote"] = f"skipped ({type(exc).__name__})"
+
+          report["playUsdPrice"] = play_usd
+          target_usd = play_usd if (play_usd is not None and play_usd > 0) else DEFAULT_USD
+          report["targetUsdPrice"] = target_usd
+          print(f"[iap] Play US price={play_usd} -> target ASC USD price=${target_usd:.2f}", flush=True)
+
+          # 2. Authenticate with App Store Connect.
+          key = Path(os.environ["ASC_KEY_PATH"]).read_text(encoding="utf-8")
+          now = int(time.time())
+          token = jwt.encode(
+              {"iss": os.environ["ASC_ISSUER_ID"].strip(), "iat": now - 30, "exp": now + 1200, "aud": "appstoreconnect-v1"},
+              key,
+              algorithm="ES256",
+              headers={"kid": os.environ["ASC_KEY_ID"].strip()},
+          )
+          session = requests.Session()
+          session.headers["Authorization"] = f"Bearer {token}"
+          session.headers["Accept"] = "application/json"
+
+          def req(method, path, allow_error=False, **kw):
+              last = None
+              for attempt in range(5):
+                  url = path if path.startswith("https://") else ASC_BASE + path
+                  last = session.request(method, url, timeout=120, **kw)
+                  if last.status_code < 500:
+                      break
+                  time.sleep(3 * (attempt + 1))
+              data = last.json() if last.content else {}
+              if last.status_code >= 400:
+                  if allow_error:
+                      return None, {"http": last.status_code, "body": data}
+                  raise RuntimeError(f"{method} {path} -> HTTP {last.status_code}: {last.text[:1500]}")
+              return data, None
+
+          def must(method, path, **kw):
+              data, _ = req(method, path, allow_error=False, **kw)
+              return data
+
+          def main():
+              apps = must("GET", "/v1/apps", params={"filter[bundleId]": BUNDLE_ID}).get("data", [])
+              if not apps:
+                  raise RuntimeError(f"No ASC app found for {BUNDLE_ID}")
+              app_id = apps[0]["id"]
+              report["appId"] = app_id
+              print(f"[iap] app={apps[0]['attributes'].get('name')} ({app_id})", flush=True)
+
+              # 3. Find or create Non-Consumable IAP mochikaraoke_full.
+              iaps = must("GET", f"/v1/apps/{app_id}/inAppPurchasesV2", params={"limit": 50}).get("data", [])
+              iap = next((x for x in iaps if x.get("attributes", {}).get("productId") == IAP_PRODUCT_ID), None)
+              review_note = (
+                  "Unlocks full-length on-device karaoke and vocals separation (removes the 45-second preview limit). "
+                  "Tap Unlock on the result screen or Restore Purchase in Settings."
+              )
+              if iap is None:
+                  attrs = {
+                      "name": "MochiKaraoke Full Unlock",
+                      "productId": IAP_PRODUCT_ID,
+                      "inAppPurchaseType": "NON_CONSUMABLE",
+                      "reviewNote": review_note,
+                      "familySharable": True,
+                  }
+                  created, cerr = req(
+                      "POST",
+                      "/v2/inAppPurchases",
+                      allow_error=True,
+                      json={
+                          "data": {
+                              "type": "inAppPurchases",
+                              "attributes": attrs,
+                              "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
+                          }
+                      },
+                  )
+                  if cerr is not None:
+                      print(f"[iap] create with familySharable returned {cerr['http']}, retrying without familySharable...", flush=True)
+                      attrs.pop("familySharable", None)
+                      created = must(
+                          "POST",
+                          "/v2/inAppPurchases",
+                          json={
+                              "data": {
+                                  "type": "inAppPurchases",
+                                  "attributes": attrs,
+                                  "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
+                              }
+                          },
+                      )
+                  iap = created["data"]
+                  report["steps"].append(f"created IAP {iap['id']}")
+                  print(f"[iap] created {IAP_PRODUCT_ID} -> {iap['id']}", flush=True)
+              else:
+                  must(
+                      "PATCH",
+                      f"/v2/inAppPurchases/{iap['id']}",
+                      json={
+                          "data": {
+                              "type": "inAppPurchases",
+                              "id": iap["id"],
+                              "attributes": {
+                                  "name": "MochiKaraoke Full Unlock",
+                                  "reviewNote": review_note,
+                              },
+                          }
+                      },
+                  )
+                  report["steps"].append(f"updated existing IAP {iap['id']}")
+                  print(f"[iap] existing {IAP_PRODUCT_ID} -> {iap['id']}", flush=True)
+
+              iap_id = iap["id"]
+              report["iapId"] = iap_id
+
+              # 4. Territory availability (all territories + availableInNewTerritories).
+              avail, aerr = req("GET", f"/v2/inAppPurchases/{iap_id}/inAppPurchaseAvailability", allow_error=True)
+              if aerr is not None or not (avail or {}).get("data"):
+                  territories = []
+                  t_path = "/v1/territories"
+                  t_params = {"limit": 200}
+                  while t_path:
+                      t_resp = must("GET", t_path, params=t_params)
+                      territories.extend(t["id"] for t in t_resp.get("data", []))
+                      t_path = (t_resp.get("links") or {}).get("next") or ""
+                      t_params = None
+                  must(
+                      "POST",
+                      "/v1/inAppPurchaseAvailabilities",
+                      json={
+                          "data": {
+                              "type": "inAppPurchaseAvailabilities",
+                              "attributes": {"availableInNewTerritories": True},
+                              "relationships": {
+                                  "inAppPurchase": {"data": {"type": "inAppPurchases", "id": iap_id}},
+                                  "availableTerritories": {
+                                      "data": [{"type": "territories", "id": tid} for tid in territories]
+                                  },
+                              },
+                          }
+                      },
+                  )
+                  report["steps"].append(f"availability configured ({len(territories)} territories)")
+                  print(f"[iap] availability configured for {len(territories)} territories", flush=True)
+              else:
+                  report["steps"].append("availability already present")
+
+              # 5. en-US Localization (name <= 30 chars, description <= 45 chars).
+              locs = must("GET", f"/v2/inAppPurchases/{iap_id}/inAppPurchaseLocalizations", params={"limit": 50}).get("data", [])
+              en_loc = next((x for x in locs if x.get("attributes", {}).get("locale") == "en-US"), None)
+              loc_attrs = {
+                  "name": "Full-Length Songs Unlock",
+                  "description": "Unlock full-length karaoke songs forever.",
+              }
+              if en_loc:
+                  must(
+                      "PATCH",
+                      f"/v1/inAppPurchaseLocalizations/{en_loc['id']}",
+                      json={"data": {"type": "inAppPurchaseLocalizations", "id": en_loc["id"], "attributes": loc_attrs}},
+                  )
+                  report["steps"].append("en-US localization updated")
+              else:
+                  must(
+                      "POST",
+                      "/v1/inAppPurchaseLocalizations",
+                      json={
+                          "data": {
+                              "type": "inAppPurchaseLocalizations",
+                              "attributes": {"locale": "en-US", **loc_attrs},
+                              "relationships": {
+                                  "inAppPurchaseV2": {"data": {"type": "inAppPurchases", "id": iap_id}}
+                              },
+                          }
+                      },
+                  )
+                  report["steps"].append("en-US localization created")
+              print("[iap] en-US localization configured", flush=True)
+
+              # 6. Price schedule (USA base territory -> auto-equalized across all territories).
+              best_pt = None
+              best_diff = 1e9
+              p_path = f"/v2/inAppPurchases/{iap_id}/pricePoints"
+              p_params = {"filter[territory]": "USA", "limit": 200}
+              while p_path:
+                  p_resp = must("GET", p_path, params=p_params)
+                  for pt in p_resp.get("data", []):
+                      cp = pt.get("attributes", {}).get("customerPrice")
+                      if cp is not None:
+                          diff = abs(float(cp) - target_usd)
+                          if diff < best_diff:
+                              best_diff = diff
+                              best_pt = pt
+                              if diff < 0.005:
+                                  break
+                  if best_diff < 0.005:
+                      break
+                  p_path = (p_resp.get("links") or {}).get("next") or ""
+                  p_params = None
+
+              if not best_pt:
+                  raise RuntimeError(f"Could not find USA price point near ${target_usd:.2f}")
+
+              chosen_price = best_pt.get("attributes", {}).get("customerPrice")
+              print(f"[iap] selected USA price point id={best_pt['id']} customerPrice=${chosen_price}", flush=True)
+
+              sched_body = {
+                  "data": {
+                      "type": "inAppPurchasePriceSchedules",
+                      "relationships": {
+                          "inAppPurchase": {"data": {"type": "inAppPurchases", "id": iap_id}},
+                          "baseTerritory": {"data": {"type": "territories", "id": "USA"}},
+                          "manualPrices": {"data": [{"type": "inAppPurchasePrices", "id": "${base}"}]},
+                      },
+                  },
+                  "included": [
+                      {
+                          "type": "inAppPurchasePrices",
+                          "id": "${base}",
+                          "attributes": {"startDate": None, "endDate": None},
+                          "relationships": {
+                              "inAppPurchasePricePoint": {
+                                  "data": {"type": "inAppPurchasePricePoints", "id": best_pt["id"]}
+                              }
+                          },
+                      }
+                  ],
+              }
+              _, perr = req("POST", "/v1/inAppPurchasePriceSchedules", allow_error=True, json=sched_body)
+              if perr is not None:
+                  # Retry without endDate in case ASC rejects explicit null endDate.
+                  sched_body["included"][0]["attributes"] = {"startDate": None}
+                  _, perr2 = req("POST", "/v1/inAppPurchasePriceSchedules", allow_error=True, json=sched_body)
+                  if perr2 is not None and perr2["http"] != 409:
+                      raise RuntimeError(f"Setting IAP price schedule failed: {perr2}")
+
+              mp, mp_err = req(
+                  "GET",
+                  f"/v1/inAppPurchasePriceSchedules/{iap_id}/manualPrices",
+                  allow_error=True,
+                  params={"include": "inAppPurchasePricePoint,territory", "limit": 20},
+              )
+              applied_usd = chosen_price
+              if mp_err is None and mp:
+                  pts = {
+                      inc["id"]: inc.get("attributes", {})
+                      for inc in mp.get("included", [])
+                      if inc.get("type") == "inAppPurchasePricePoints"
+                  }
+                  for item in mp.get("data", []):
+                      pid = (item.get("relationships", {}).get("inAppPurchasePricePoint", {}).get("data") or {}).get("id")
+                      if pid in pts:
+                          applied_usd = pts[pid].get("customerPrice", applied_usd)
+              report["appliedUsdPrice"] = applied_usd
+              report["steps"].append(f"price schedule set (${applied_usd} USD)")
+              print(f"[iap] price schedule verified: ${applied_usd} USD", flush=True)
+
+              # 7. Upload IAP App Review Screenshot (03-unlock.png as opaque RGB PNG).
+              src_shot = Path("app_src/Apps/MochiKaraoke/brand-kit/store/screenshots/ios/iphone/03-unlock.png")
+              clean_shot = Path("release/iap-review-03-unlock.png")
+              Image.open(src_shot).convert("RGB").save(clean_shot, format="PNG", optimize=True)
+              raw_bytes = clean_shot.read_bytes()
+              md5_hex = hashlib.md5(raw_bytes).hexdigest()
+
+              existing_shot, serr = req("GET", f"/v2/inAppPurchases/{iap_id}/appStoreReviewScreenshot", allow_error=True)
+              need_upload = True
+              if serr is None and existing_shot and existing_shot.get("data"):
+                  es = existing_shot["data"]
+                  estate = es.get("attributes", {}).get("assetDeliveryState", {}).get("state")
+                  if estate == "COMPLETE":
+                      need_upload = False
+                      report["steps"].append(f"review screenshot already COMPLETE ({es['id']})")
+                  else:
+                      must("DELETE", f"/v1/inAppPurchaseAppStoreReviewScreenshots/{es['id']}")
+
+              if need_upload:
+                  reserved = must(
+                      "POST",
+                      "/v1/inAppPurchaseAppStoreReviewScreenshots",
+                      json={
+                          "data": {
+                              "type": "inAppPurchaseAppStoreReviewScreenshots",
+                              "attributes": {"fileSize": len(raw_bytes), "fileName": "03-unlock.png"},
+                              "relationships": {
+                                  "inAppPurchaseV2": {"data": {"type": "inAppPurchases", "id": iap_id}}
+                              },
+                          }
+                      },
+                  )["data"]
+                  shot_id = reserved["id"]
+                  for op in reserved.get("attributes", {}).get("uploadOperations", []):
+                      chunk = raw_bytes[op["offset"]:op["offset"] + op["length"]]
+                      headers = {h["name"]: h["value"] for h in op.get("requestHeaders", [])}
+                      ur = requests.request(op["method"], op["url"], data=chunk, headers=headers, timeout=120)
+                      if ur.status_code >= 400:
+                          raise RuntimeError(f"IAP screenshot chunk upload failed: HTTP {ur.status_code}")
+                  must(
+                      "PATCH",
+                      f"/v1/inAppPurchaseAppStoreReviewScreenshots/{shot_id}",
+                      json={
+                          "data": {
+                              "type": "inAppPurchaseAppStoreReviewScreenshots",
+                              "id": shot_id,
+                              "attributes": {"uploaded": True, "sourceFileChecksum": md5_hex},
+                          }
+                      },
+                  )
+                  deadline = time.time() + 180
+                  while True:
+                      sinfo = must("GET", f"/v1/inAppPurchaseAppStoreReviewScreenshots/{shot_id}")["data"]
+                      sstate = sinfo.get("attributes", {}).get("assetDeliveryState", {}).get("state")
+                      if sstate == "COMPLETE":
+                          report["steps"].append(f"review screenshot COMPLETE ({shot_id})")
+                          print(f"[iap] review screenshot COMPLETE ({shot_id})", flush=True)
+                          break
+                      if sstate == "FAILED":
+                          raise RuntimeError(f"IAP review screenshot failed: {sinfo.get('attributes', {}).get('assetDeliveryState')}")
+                      if time.time() > deadline:
+                          raise RuntimeError("Timed out waiting for IAP review screenshot processing")
+                      time.sleep(4)
+
+              # 8. Non-fatal bonus helpers on app 6850928477: Primary Category = MUSIC & Base App Price = Free ($0.00).
+              try:
+                  app_infos = must("GET", f"/v1/apps/{app_id}/appInfos").get("data", [])
+                  def info_state(x):
+                      a = x.get("attributes", {})
+                      return a.get("state") or a.get("appStoreState")
+                  app_info = next((x for x in app_infos if info_state(x) != "READY_FOR_DISTRIBUTION"), app_infos[0])
+                  _, cat_err = req(
+                      "PATCH",
+                      f"/v1/appInfos/{app_info['id']}",
+                      allow_error=True,
+                      json={
+                          "data": {
+                              "type": "appInfos",
+                              "id": app_info["id"],
+                              "relationships": {
+                                  "primaryCategory": {"data": {"type": "appCategories", "id": "MUSIC"}}
+                              },
+                          }
+                      },
+                  )
+                  report["primaryCategorySet"] = (cat_err is None)
+                  if cat_err is not None:
+                      report["primaryCategoryNote"] = cat_err
+              except Exception as exc:
+                  report["primaryCategoryNote"] = str(exc)
+
+              try:
+                  ap_resp, ap_err = req(
+                      "GET",
+                      f"/v1/apps/{app_id}/appPricePoints",
+                      allow_error=True,
+                      params={"filter[territory]": "USA", "limit": 200},
+                  )
+                  if ap_err is None and ap_resp:
+                      free_pt = next(
+                          (pt for pt in ap_resp.get("data", []) if float(pt.get("attributes", {}).get("customerPrice", "999")) == 0.0),
+                          None,
+                      )
+                      if free_pt:
+                          _, fp_err = req(
+                              "POST",
+                              "/v1/appPriceSchedules",
+                              allow_error=True,
+                              json={
+                                  "data": {
+                                      "type": "appPriceSchedules",
+                                      "relationships": {
+                                          "app": {"data": {"type": "apps", "id": app_id}},
+                                          "baseTerritory": {"data": {"type": "territories", "id": "USA"}},
+                                          "manualPrices": {"data": [{"type": "appPrices", "id": "${free}"}]},
+                                      },
+                                  },
+                                  "included": [
+                                      {
+                                          "type": "appPrices",
+                                          "id": "${free}",
+                                          "attributes": {"startDate": None},
+                                          "relationships": {
+                                              "appPricePoint": {"data": {"type": "appPricePoints", "id": free_pt["id"]}}
+                                          },
+                                      }
+                                  ],
+                              },
+                          )
+                          report["baseAppFreePriceSet"] = (fp_err is None)
+                          if fp_err is not None:
+                              report["baseAppFreePriceNote"] = fp_err
+              except Exception as exc:
+                  report["baseAppFreePriceNote"] = str(exc)
+
+              # 9. Final IAP verification.
+              final_iap = must("GET", f"/v2/inAppPurchases/{iap_id}")["data"]
+              final_state = final_iap.get("attributes", {}).get("state")
+              report["finalState"] = final_state
+              report["finalAttributes"] = final_iap.get("attributes", {})
+              save()
+              print(f"[iap] FINAL STATE: productId={IAP_PRODUCT_ID} id={iap_id} state={final_state} price=${applied_usd}", flush=True)
+              if final_state not in {"READY_TO_SUBMIT", "APPROVED", "WAITING_FOR_REVIEW", "IN_REVIEW"}:
+                  raise RuntimeError(f"IAP {IAP_PRODUCT_ID} ended in state={final_state} (expected READY_TO_SUBMIT)")
+
+          try:
+              main()
+          except Exception as exc:
+              report["fatalError"] = str(exc)
+              save()
+              raise
+          PY
+
+      - name: Archive IAP status in private vault
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          test -f release/asc-iap-status.json || exit 0
+          cat release/asc-iap-status.json
+          if gh release view "$VAULT_TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$VAULT_TAG" -R "$VAULT" release/asc-iap-status.json --clobber
+          fi
