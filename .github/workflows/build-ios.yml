@@ -528,7 +528,7 @@ jobs:
           set -euo pipefail
           VAULT="ntropey/revisited-builds-private"
           TAG="mochikaraoke-ios"
-          ASSET="MochiKaraoke-ios-unsigned.ipa"
+          ASSET="MochiKaraoke-ios-signed.ipa"
           STAGE="$RUNNER_TEMP/$ASSET"
           cp "$RUNNER_TEMP/build/App.ipa" "$STAGE"
           NOTES="Built from \`ntropey/stem-studio\` (\`${{ inputs.branch }}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
