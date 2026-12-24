@@ -20,12 +20,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run watch 51485395306 -R "${{ github.repository }}" --exit-status --interval 15
-          gh run watch 51484916065 -R "${{ github.repository }}" --exit-status --interval 15
+          gh run watch 51485692817 -R "${{ github.repository }}" --exit-status --interval 15
       - name: Verify public privacy and support pages deployed
         run: |
           set -euo pipefail
           for attempt in $(seq 1 12); do
-            if curl -fsSL --max-time 20 https://revisitedlabs.com/privacy | grep -q 'MochiKaraoke Privacy Policy' && curl -fsSL --max-time 20 https://revisitedlabs.com/support | grep -q 'MochiKaraoke Support'; then
+            if curl -fsSL --max-time 20 https://revisitedlabs.com/privacy -o "$RUNNER_TEMP/privacy.html" && grep -q 'MochiKaraoke Privacy Policy' "$RUNNER_TEMP/privacy.html" && curl -fsSL --max-time 20 https://revisitedlabs.com/support -o "$RUNNER_TEMP/support.html" && grep -q 'MochiKaraoke Support' "$RUNNER_TEMP/support.html"; then
               echo 'Live privacy and support pages verified.'
               exit 0
             fi
