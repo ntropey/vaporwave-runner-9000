@@ -1,0 +1,205 @@
+name: MochiKaraoke native tablet layout regression and preview screenshots
+on:
+  push:
+    branches: ['release/mochikaraoke-store-listing']
+    paths: ['.github/workflows/mochikaraoke-tablet-preview.yml']
+permissions:
+  contents: read
+concurrency:
+  group: mochikaraoke-native-tablet-preview
+  cancel-in-progress: false
+jobs:
+  prepare-listing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PACKAGE: com.revisitedlabs.mochikaraoke
+      SOURCE_SHA: 29649eccb95530ff7e2b8b65a9cc305cdea924a7
+      VAULT: ntropey/revisited-builds-private
+      TAG: mochikaraoke-native-tablet-preview
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Retrieve exact source and signed bundle
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git clone --filter=blob:none --no-checkout https://github.com/ntropey/stem-studio.git source
+          git -C source checkout --detach "$SOURCE_SHA"
+          mkdir -p listing
+          gh release download mochikaraoke-android -R "$VAULT" -p mochikaraoke-android-aab.aab -D "$RUNNER_TEMP"
+          echo "a3c3bfce59834b473d3083c519a1bcd6e31f769317f63bc281fa1805eeeab731  $RUNNER_TEMP/mochikaraoke-android-aab.aab" | sha256sum -c -
+      - name: Prepare verified existing brand assets
+        run: |
+          python -m pip install --quiet pillow 'google-auth[requests]' requests websocket-client
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          import zipfile, os, hashlib, shutil
+          brand=Path('source/Apps/MochiKaraoke/brand-kit')
+          for source, target, size, alpha in [
+              (brand/'icon/mochikaraoke-app-icon-1024x1024.png', 'listing/icon.png', (512,512), True),
+              (brand/'store/mochikaraoke-play-feature-1024x500.png', 'listing/featureGraphic.png', (1024,500), False)]:
+              im=Image.open(source).convert('RGBA').resize(size, Image.Resampling.LANCZOS)
+              if not alpha:
+                  bg=Image.new('RGBA',size,'#FFF3E4'); bg.alpha_composite(im); im=bg.convert('RGB')
+              im.save(target, optimize=True)
+              assert Path(target).stat().st_size < (1024*1024 if alpha else 15*1024*1024)
+          # Copy the existing pre-rendered, user-owned demo assets from the exact shipped bundle.
+          root=Path('source/Apps/MochiKaraoke/app/android/app/src/main/assets/samples')
+          root.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(Path(os.environ['RUNNER_TEMP'])/'mochikaraoke-android-aab.aab') as z:
+              for fname in ('demo.mp3','demo_karaoke.wav','demo_vocals.wav'):
+                  member='base/assets/samples/'+fname
+                  (root/fname).write_bytes(z.read(member))
+              # The debug build needs the exact shipped model as an offline asset.
+              model=Path('source/Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx')
+              model.parent.mkdir(parents=True,exist_ok=True)
+              entry=next(x for x in z.namelist() if x.endswith('/assets/models/htdemucs.onnx'))
+              with z.open(entry) as src, model.open('wb') as dst: shutil.copyfileobj(src,dst)
+              assert hashlib.file_digest(model.open('rb'),'sha256').hexdigest()=='6ac5b7be0f2a619006026d5af5744487ebc65ec552b748eb6665b6ebcbbfe1b0'
+          PY
+      - name: Build native emulator APK from exact source (not shipped)
+        working-directory: source/Apps/MochiKaraoke/app
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund
+          npm run build
+          npm test
+          npx cap sync android
+          # Debug-only WebView inspection for deterministic screenshot UI tests.
+          sed -i '/super.onCreate(savedInstanceState);/a\        android.webkit.WebView.setWebContentsDebuggingEnabled(true);' android/app/src/main/java/com/revisitedlabs/mochikaraoke/MainActivity.java
+          cd android
+          chmod +x gradlew
+          # Use the official Google-hosted Maven Central mirror if Maven Central rate limits hosted runners.
+          find . -name '*.gradle' -not -path './.gradle/*' -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }; mavenCentral()|g' {} +
+          for attempt in 1 2 3; do
+            if ./gradlew assembleDebug --no-daemon; then exit 0; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 25
+          done
+      - name: Enable KVM for Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Write deterministic native screenshot test
+        run: |
+          cat > "$RUNNER_TEMP/mochi-capture.py" <<'PY'
+          import json, os, subprocess, time, re, urllib.request
+          from pathlib import Path
+          from PIL import Image
+          import websocket
+          package=os.environ['PACKAGE']
+          output=Path('listing/screenshots'); output.mkdir(parents=True,exist_ok=True)
+          def adb(*args):
+              return subprocess.check_output(['adb',*args])
+          def connect():
+              for i in range(45):
+                  try:
+                      lines=adb('shell','cat','/proc/net/unix').decode().splitlines()
+                      pid=adb('shell','pidof',package).decode().strip().split()[0]
+                      sock=next(x.split()[-1][1:] for x in lines if '@webview_devtools_remote_'+pid in x)
+                      adb('forward','tcp:9222','localabstract:'+sock)
+                      pages=json.load(urllib.request.urlopen('http://127.0.0.1:9222/json',timeout=3))
+                      page=next(x for x in pages if x.get('type')=='page' and x.get('webSocketDebuggerUrl'))
+                      return websocket.create_connection(page['webSocketDebuggerUrl'],timeout=10,suppress_origin=True)
+                  except Exception: time.sleep(1)
+              raise RuntimeError('Native WebView debugging target not available')
+          def evaluate(js):
+              ws.send(json.dumps({'id':1,'method':'Runtime.evaluate','params':{'expression':js,'returnByValue':True}}))
+              while True:
+                  r=json.loads(ws.recv())
+                  if r.get('id')==1:
+                      if 'exceptionDetails' in r.get('result',{}): raise RuntimeError('UI automation expression failed')
+                      return r.get('result',{}).get('result',{}).get('value')
+          def wait(js):
+              for _ in range(50):
+                  if evaluate(js): return
+                  time.sleep(.4)
+              raise RuntimeError('Expected screen state not reached')
+          def click(text):
+              expression="Array.from(document.querySelectorAll('button')).find(e=>e.textContent.trim().startsWith("+json.dumps(text)+"))?.click()"
+              evaluate(expression)
+          def capture(folder, name, state):
+              wait(state)
+              time.sleep(2.0)
+              path=folder/(name+'.png')
+              path.write_bytes(adb('exec-out','screencap','-p'))
+              im=Image.open(path).convert('RGB')
+              assert min(im.size)>=1080 and max(im.size)<=3840 and max(im.size)*9==min(im.size)*16, im.size
+              assert len(im.resize((64,64)).getcolors(4096))>20
+              im.save(path,optimize=True)
+              print('Captured',folder.name,name,im.size,flush=True)
+          for kind,size,density in [('phoneScreenshots','1080x1920','420'),('sevenInchScreenshots','1200x2133','240'),('tenInchScreenshots','1440x2560','240')]:
+              # 1200x2133 isn't mathematically 9:16, use exact 1152x2048 instead.
+              if kind=='sevenInchScreenshots': size='1152x2048'
+              folder=output/kind; folder.mkdir(exist_ok=True)
+              adb('shell','am','force-stop',package)
+              adb('shell','pm','clear',package)
+              adb('shell','pm','grant',package,'android.permission.POST_NOTIFICATIONS')
+              adb('shell','wm','size',size)
+              adb('shell','wm','density',density)
+              adb('shell','settings','put','global','sysui_demo_allowed','1')
+              adb('shell','am','broadcast','-a','com.android.systemui.demo','-e','command','enter')
+              adb('shell','am','broadcast','-a','com.android.systemui.demo','-e','command','clock','-e','hhmm','0900')
+              adb('shell','am','start','-n',package+'/.MainActivity')
+              ws=connect()
+              wait("document.documentElement.classList.contains('mochi-native') && !!document.querySelector('.app-shell')")
+              assert evaluate("getComputedStyle(document.querySelector('.app-shell')).boxShadow==='none' && Math.abs(document.querySelector('.app-shell').getBoundingClientRect().width - innerWidth)<3"), 'Native app frame is not full-width'
+              capture(folder,'02-home',"!!document.querySelector('[aria-label=Home]') && document.body.innerText.includes('Try a sample song')")
+              click('Try a sample song')
+              capture(folder,'01-karaoke',"!!document.querySelector('[aria-label=\"Karaoke result\"]') && document.body.innerText.includes('Mochi Summer') && !document.querySelector('[role=tab][aria-selected=true]').disabled")
+              click('Vocals only')
+              capture(folder,'03-vocals',"document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()==='Vocals only'")
+              click('Original')
+              capture(folder,'04-original',"document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim()==='Original'")
+              ws.close()
+          PY
+      - name: Capture real Android UI at phone and tablet densities
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install -r source/Apps/MochiKaraoke/app/android/app/build/outputs/apk/debug/app-debug.apk
+            python "$RUNNER_TEMP/mochi-capture.py"
+      - name: Archive screenshots and contact sheet privately
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          python - <<'PY'
+          from PIL import Image, ImageOps, ImageDraw
+          from pathlib import Path
+          paths=sorted(Path('listing/screenshots').glob('*/*.png'))
+          assert len(paths)==12
+          sheet=Image.new('RGB',(4*275,3*475),'#ffffff')
+          d=ImageDraw.Draw(sheet)
+          for i,p in enumerate(paths):
+              im=Image.open(p); im.thumbnail((260,440))
+              x=(i%4)*275; y=(i//4)*475
+              sheet.paste(im,(x+(275-im.width)//2,y))
+              d.text((x+5,y+444),p.parent.name+' '+p.stem,fill='#111111')
+          sheet.save('listing/contact-sheet.jpg',quality=90)
+          PY
+          (cd listing && zip -qr play-screenshots.zip screenshots)
+          gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1 || gh release create "$TAG" -R "$VAULT" --title 'MochiKaraoke native tablet layout preview' --notes 'Native layout regression screenshots. Not uploaded to Google Play.'
+          gh release upload "$TAG" -R "$VAULT" listing/play-screenshots.zip listing/contact-sheet.jpg --clobber
+          echo 'Native screenshots stored privately for visual verification before upload.'
