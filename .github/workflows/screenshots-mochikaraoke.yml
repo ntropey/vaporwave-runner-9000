@@ -157,7 +157,7 @@ jobs:
               udid="$type_or_udid"
             fi
             xcrun simctl boot "$udid" || true
-            timeout 600 xcrun simctl bootstatus "$udid" -b
+            xcrun simctl bootstatus "$udid" -b
             xcrun simctl status_bar "$udid" override \
               --time '9:41' --batteryState charged --batteryLevel 100 \
               --wifiBars 3 --cellularBars 4 || true
