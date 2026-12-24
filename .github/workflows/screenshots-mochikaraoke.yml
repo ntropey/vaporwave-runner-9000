@@ -12,7 +12,7 @@ jobs:
   screenshots:
     name: Build simulator app and capture iPhone/iPad screenshots
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - name: Select Newest Xcode
         run: |
