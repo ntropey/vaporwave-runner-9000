@@ -15,7 +15,7 @@ jobs:
       VAULT: ntropey/revisited-builds-private
       TAG: mochikaraoke-play-listing-1.0.5
       SOURCE_SHA: 3c5f4893289cd25fb786a04014b4b1895e84f5c2
-      CAPTURE_RUN: '51484267616'
+      CAPTURE_RUN: '51484834328'
     steps:
       - name: Wait for native screenshot job to pass
         env:
@@ -107,6 +107,11 @@ jobs:
               p=base+'/'+edit
               details=req('GET',p+'/details')
               assert details.get('defaultLanguage','en-US')=='en-US'
+              if details.get('contactWebsite')!='https://revisitedlabs.com/support' or not details.get('contactEmail'):
+                  updated={k:details[k] for k in ('defaultLanguage','contactWebsite','contactEmail','contactPhone') if k in details}
+                  updated['contactWebsite']='https://revisitedlabs.com/support'
+                  updated.setdefault('contactEmail','support@revisitedlabs.com')
+                  req('PUT',p+'/details',json=updated)
               root=p+'/listings/en-US'
               listing=req('GET',root)
               assert listing.get('title')=='MochiKaraoke: Vocal Remover' and listing.get('shortDescription') and listing.get('fullDescription')
