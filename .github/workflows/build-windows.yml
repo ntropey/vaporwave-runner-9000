@@ -601,7 +601,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           REPO: ${{ steps.config.outputs.repo }}
           BRANCH: ${{ inputs.branch }}
-          TAG: ${{ inputs.target_app }}-windows
+          TAG: ${{ inputs.target_app == 'dolce-colore-lite' && 'dolce-colore-windows' || format('{0}-windows', inputs.target_app) }}
         run: |
           set -euo pipefail
           VAULT="ntropey/revisited-builds-private"
