@@ -1,0 +1,88 @@
+name: Vaporwave Runner 9000 - Auto-Retry Starved Runner Jobs
+
+# GitHub-hosted macOS capacity occasionally cancels a job with:
+#   "The job was not acquired by Runner of type hosted even after multiple attempts"
+# When that happens to a macOS workflow, re-run the cancelled job instead of waiting
+# for someone to notice and re-dispatch by hand. Real build failures and manual
+# cancellations do not carry that annotation and are left alone.
+
+on:
+  workflow_run:
+    workflows:
+      - "Vaporwave Runner 9000 - Universal iOS Builder"
+      - "Vaporwave Runner 9000 - Nightly Batch iOS Builder"
+      - "Build macOS DMG (Dolce Colore)"
+      - "Build macOS Academic DMG"
+      - "MochiKaraoke iOS App Store Screenshots"
+      - "Build CircuitBender 1984 Plugin (macOS + Windows)"
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry-starved:
+    name: Re-run jobs cancelled before a runner was acquired
+    if: >-
+      github.event.workflow_run.conclusion == 'cancelled' ||
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run if runner starvation is the cause
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const MAX_ATTEMPTS = 6;
+            const run = context.payload.workflow_run;
+
+            if (run.run_attempt >= MAX_ATTEMPTS) {
+              core.info(`Run ${run.id} is on attempt ${run.run_attempt} (cap ${MAX_ATTEMPTS}); leaving it for a human.`);
+              return;
+            }
+
+            const { data } = await github.rest.actions.listJobsForWorkflowRun({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: run.id,
+              per_page: 100,
+            });
+
+            const starved = [];
+            for (const job of data.jobs) {
+              if (job.conclusion !== 'cancelled') continue;
+              const { data: annotations } = await github.rest.checks.listAnnotations({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                check_run_id: job.id,
+                per_page: 100,
+              });
+              if (annotations.some((a) => /not acquired by Runner/i.test(a.message || ''))) {
+                starved.push(job);
+              }
+            }
+
+            if (starved.length === 0) {
+              core.info(`Run ${run.id}: no runner-starvation cancellations found; not retrying.`);
+              return;
+            }
+
+            core.warning(
+              `Run ${run.id} attempt ${run.run_attempt}: ${starved.map((j) => j.name).join(', ')} ` +
+                'never acquired a runner; re-running.'
+            );
+
+            if (starved.length === data.jobs.length) {
+              await github.rest.actions.reRunWorkflow({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: run.id,
+              });
+            } else {
+              await github.rest.actions.reRunWorkflowFailedJobs({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: run.id,
+              });
+            }

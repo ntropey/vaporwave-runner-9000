@@ -55,6 +55,19 @@ The runner service survives reboots and runs as the logged-in user. Keep it on a
 trusted Mac: do not run fork pull requests on a self-hosted runner. This repository only runs
 `workflow_dispatch` builds, which is the safer pattern.
 
+## Queue resilience (GitHub-hosted runners)
+
+`macos-latest` (Apple Silicon) capacity is shared; busy periods can leave a job queued until
+GitHub cancels it with `The job was not acquired by Runner of type hosted even after multiple
+attempts` (~15 minutes, zero steps run). Two mitigations are in place:
+
+- **Alternate runner pools:** `build-ios.yml` takes an optional `runner` input (default
+  `macos-latest`). `macos-26` and `macos-15` are Apple Silicon images; `macos-26-intel` and
+  `macos-15-intel` are the Intel pools. Pick an alternate when the default pool stalls.
+- **Auto-retry:** `auto-retry-starved-runners.yml` listens for completed macOS workflow runs,
+  checks the job annotations, and re-runs jobs cancelled specifically for runner starvation,
+  up to 6 attempts per run. Normal failures and manual cancels are left alone.
+
 
 ## Cost sketch
 

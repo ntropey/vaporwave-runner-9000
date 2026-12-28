@@ -7,6 +7,7 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
 ## Workflows
 
 - **iOS (`build-ios.yml`):** GitHub Actions macOS (Apple Silicon), Node 22, pnpm 12, newest Xcode, manual Apple Distribution signing, direct TestFlight / App Store Connect upload.
+  - Optional `runner` input switches pools when `macos-latest` is starved: `macos-26`, `macos-15` (Apple Silicon) or `macos-26-intel`, `macos-15-intel` (Intel). Default remains `macos-latest`.
   - `gatitasing` builds the standalone Gatita Sing SwiftUI app from `ntropey/stem-studio` branch `feat/gatita-sing-v3` (project `Apps/GatitaSing/GatitaSing.xcodeproj`, scheme `App`, bundle `com.revisitedlabs.gatitasing`, Apple ID `6849903782`, SKU `Revisitedlabs-stem-gatita`). `PROV_GATITA_SING` is optional; when unset, the workflow auto-provisions the App Store profile via the App Store Connect API.
 - **Android (`build-android.yml`):** GitHub Actions Ubuntu, Node 22, pnpm 12, Java 21, signed `.aab` uploaded privately to `ntropey/revisited-builds-private` (`<target_app>-android`).
 - **macOS (`build-macos-academic.yml`):** Signed and notarized `.dmg` uploaded privately to `ntropey/revisited-builds-private` (`logisim-<edition>-macos`).
@@ -21,6 +22,7 @@ A shared multi-target automated build and release scaffold for Revisited Labs ap
 - **ASC Gatita Sing Metadata (`set-asc-gatita-metadata.yml`):** Upserts the `1.0.0` App Store version and en-US metadata for Gatita Sing (`com.revisitedlabs.gatitasing`, Apple ID `6849903782`).
 - **ASC Fleet Snapshot (`check-asc-fleet.yml`):** Queries App Store Connect silently and uploads `asc-fleet-status.json` to private vault release `asc-fleet-status` in `ntropey/revisited-builds-private` (zero app data in public logs).
 - **Vault Check & Artifact Purge (`purge-artifacts.yml`):** Verifies `GH_PAT` write access to `ntropey/revisited-builds-private` and purges stray public Actions artifacts (nightly schedule or manual `dry_run` / `delete_all` dispatch).
+- **Auto-Retry Starved Runner Jobs (`auto-retry-starved-runners.yml`):** When GitHub cancels a macOS job because no hosted runner was ever acquired ("The job was not acquired by Runner..."), re-runs the cancelled job automatically (up to 6 attempts per run). Real build failures and manual cancellations are left alone.
 
 ## Usage
 
