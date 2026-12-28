@@ -551,7 +551,7 @@ def ensure_target_version_and_build(
     )
     if version is None:
         editable = next(
-            (v for v in versions if v.get("attributes", {}).get("appStoreState") in EDITABLE_VERSION_STATES),
+            (v for v in versions if v.get("attributes", {}).get("appStoreState") in (EDITABLE_VERSION_STATES | {"READY_FOR_REVIEW"})),
             None,
         )
         if editable is not None:
