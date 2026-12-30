@@ -14,6 +14,7 @@ on:
           - 'gatitasing'
           - 'dolce-colore'
           - 'mochikaraoke'
+          - 'shoebox'
       branch:
         description: 'Git branch of target repository'
         required: true
@@ -70,6 +71,12 @@ jobs:
               echo "android_dir=Apps/MochiKaraoke/app/android" >> "$GITHUB_OUTPUT"
               echo "aab_path=app_src/Apps/MochiKaraoke/app/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
               echo "artifact_name=mochikaraoke-android-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            "shoebox")
+              echo "repo=ntropey/dolce-colore" >> "$GITHUB_OUTPUT"
+              echo "android_dir=Apps/Shoebox/app/android" >> "$GITHUB_OUTPUT"
+              echo "aab_path=app_src/Apps/Shoebox/app/android/app/build/outputs/bundle/release/app-release.aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=shoebox-android-aab" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Unknown target_app: $APP" >&2
@@ -149,8 +156,8 @@ jobs:
           cd app_src
           "$RUNNER_TEMP/mochi-demo-venv/bin/python" Apps/MochiKaraoke/tools/render_demo.py --threads 4 --model Apps/MochiKaraoke/app/weights/htdemucs_fp16weights_pruned.onnx --source Apps/MochiKaraoke/app/android/app/src/main/assets/samples/demo.mp3 --output-dir Apps/MochiKaraoke/app/android/app/src/main/assets/samples
 
-      - name: Prepare On-Device Model Weights (Dolce Colore)
-        if: inputs.target_app == 'dolce-colore'
+      - name: Prepare On-Device Model Weights (Dolce Colore / Shoebox)
+        if: inputs.target_app == 'dolce-colore' || inputs.target_app == 'shoebox'
         run: |
           mkdir -p app_src/models app_src/weights
           echo "Downloading DDColor tiny FP16 source model..."
@@ -177,6 +184,14 @@ jobs:
         if: inputs.target_app == 'stem-studio' || inputs.target_app == 'dolce-colore'
         run: |
           cd app_src/frontend
+          npm ci || npm install
+          npm run build
+          npx cap sync android
+
+      - name: Build web assets and sync Capacitor Android (Shoebox)
+        if: inputs.target_app == 'shoebox'
+        run: |
+          cd app_src/Apps/Shoebox/app
           npm ci || npm install
           npm run build
           npx cap sync android
@@ -237,6 +252,16 @@ jobs:
               echo -n "$DOLCE_KEYSTORE_BASE64" | base64 --decode > app_src/android/app/release.keystore
               echo "keystore_mode=dolce" >> "$GITHUB_OUTPUT"
               echo "Restored DOLCE_COLORE_ANDROID_KEYSTORE_BASE64."
+              ;;
+            "shoebox")
+              if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+                echo "::error::Missing ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_PASSWORD secrets."
+                exit 1
+              fi
+              mkdir -p app_src/Apps/Shoebox/app/android/app
+              echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app_src/Apps/Shoebox/app/android/app/release.keystore
+              echo "keystore_mode=default" >> "$GITHUB_OUTPUT"
+              echo "Restored ANDROID_KEYSTORE_BASE64 for Shoebox."
               ;;
             "mochikaraoke")
               if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
@@ -299,6 +324,20 @@ jobs:
           fi
           export KEYSTORE_FILE="app/release.keystore"
           cd app_src/android
+          chmod +x gradlew
+          ./gradlew :app:bundleRelease --no-daemon
+
+      - name: Build signed release bundle (Shoebox)
+        if: inputs.target_app == 'shoebox'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          export KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          export KEY_ALIAS="android"
+          export KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+          export KEYSTORE_FILE="app/release.keystore"
+          cd app_src/Apps/Shoebox/app/android
           chmod +x gradlew
           ./gradlew :app:bundleRelease --no-daemon
 
