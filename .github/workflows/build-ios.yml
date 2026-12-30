@@ -19,6 +19,7 @@ on:
           - 'mockingboard-revisited'
           - 'dolce-colore'
           - 'mochikaraoke'
+          - 'shoebox'
       branch:
         description: 'Git branch (gatitasing: use feat/gatita-sing-v3 on ntropey/stem-studio)'
         required: true
@@ -191,6 +192,13 @@ jobs:
               PROV_SECRET="${{ secrets.PROV_MOCHIKARAOKE }}"
               BUILD_TYPE="mochikaraoke"
               ;;
+            "shoebox")
+              REPO="ntropey/dolce-colore"
+              BUNDLE_ID="com.revisitedlabs.shoebox"
+              WORKSPACE_PATH="Apps/Shoebox/app/ios/App/App.xcodeproj"
+              PROV_SECRET="${{ secrets.PROV_SHOEBOX }}"
+              BUILD_TYPE="shoebox"
+              ;;
             *)
               echo "Unknown app: $APP"
               exit 1
@@ -356,6 +364,26 @@ jobs:
               npm run build
               npx cap sync ios
               python3 ../tools/patch_ios_spm.py
+              ;;
+            "shoebox")
+              if [ -n "$BUILD_NUMBER" ]; then
+                sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" Apps/Shoebox/app/ios/App/App.xcodeproj/project.pbxproj
+              fi
+              mkdir -p models Apps/Shoebox/app/weights
+              echo "Downloading DDColor tiny FP16 source model for Shoebox..."
+              curl -fSL "https://huggingface.co/edgetools/ddcolor/resolve/main/ddcolor-tiny-fp16.onnx" -o models/ddcolor-tiny-fp16.onnx
+              python3 -m venv "$RUNNER_TEMP/ddcolor-venv"
+              "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnx numpy
+              "$RUNNER_TEMP/ddcolor-venv/bin/python" -m pip install --quiet --disable-pip-version-check onnxruntime || true
+              echo "Rewriting the DDColor graph to float32 compute..."
+              "$RUNNER_TEMP/ddcolor-venv/bin/python" tools/export_mobile_ddcolor.py \
+                --input models/ddcolor-tiny-fp16.onnx \
+                --output Apps/Shoebox/app/weights/ddcolor-tiny-mobile.onnx
+              ls -lh Apps/Shoebox/app/weights/ddcolor-tiny-mobile.onnx
+              cd Apps/Shoebox/app
+              npm ci || npm install
+              npm run build
+              npx cap sync ios
               ;;
             "npm")
               if [ -n "$BUILD_NUMBER" ]; then
@@ -586,6 +614,26 @@ jobs:
           STAGE="$RUNNER_TEMP/$ASSET"
           cp "$RUNNER_TEMP/build/App.ipa" "$STAGE"
           NOTES="Built from \`ntropey/stem-studio\` (\`${{ inputs.branch }}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$VAULT" --clobber "$STAGE"
+            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
+          else
+            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "$STAGE"
+          fi
+          echo "Uploaded signed IPA to private vault release: $TAG"
+
+      - name: Upload signed IPA to Private Vault (Shoebox)
+        if: inputs.target_app == 'shoebox'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          VAULT="ntropey/revisited-builds-private"
+          TAG="shoebox-ios"
+          ASSET="Shoebox-ios-signed.ipa"
+          STAGE="$RUNNER_TEMP/$ASSET"
+          cp "$RUNNER_TEMP/build/App.ipa" "$STAGE"
+          NOTES="Built from \`ntropey/dolce-colore\` (\`${{ inputs.branch }}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
             gh release upload "$TAG" -R "$VAULT" --clobber "$STAGE"
             gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
