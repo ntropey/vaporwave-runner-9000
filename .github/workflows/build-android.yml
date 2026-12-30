@@ -204,6 +204,15 @@ jobs:
           npm run build
           npx cap sync android
 
+      - name: Run Shoebox frontend and Android JVM tests
+        if: inputs.target_app == 'shoebox'
+        run: |
+          cd app_src/Apps/Shoebox/app
+          npm test
+          cd android
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon
+
       - name: Run Android Engine and UI Unit Tests (MochiKaraoke)
         if: inputs.target_app == 'mochikaraoke'
         run: |
@@ -394,25 +403,23 @@ jobs:
             fi
           fi
 
-      - name: Upload AAB to Private Vault
-        if: inputs.target_app != 'gatitasing'
+      - name: Verify Shoebox beta has model and valid signature
+        if: inputs.target_app == 'shoebox'
         env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}
-          REPO: ${{ steps.config.outputs.repo }}
-          BRANCH: ${{ inputs.branch }}
-          AAB_PATH: ${{ steps.config.outputs.aab_path }}
-          ASSET_NAME: ${{ steps.config.outputs.artifact_name }}.aab
-          TAG: ${{ inputs.target_app }}-android
+          AAB: ${{ steps.config.outputs.aab_path }}
         run: |
           set -euo pipefail
-          VAULT="ntropey/revisited-builds-private"
-          STAGE="${RUNNER_TEMP}/${ASSET_NAME}"
-          cp "$AAB_PATH" "$STAGE"
-          NOTES="Built from \`${REPO}\` (\`${BRANCH}\`) — workflow run #${GITHUB_RUN_NUMBER} (ID ${GITHUB_RUN_ID}) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          if gh release view "$TAG" -R "$VAULT" >/dev/null 2>&1; then
-            gh release upload "$TAG" -R "$VAULT" --clobber "$STAGE"
-            gh release edit "$TAG" -R "$VAULT" --notes "$NOTES"
-          else
-            gh release create "$TAG" -R "$VAULT" --title "$TAG" --notes "$NOTES" "$STAGE"
-          fi
-          echo "Uploaded build asset(s) to private vault release: $TAG"
+          jarsigner -verify "$AAB" > "$RUNNER_TEMP/shoebox-aab-signature.txt"
+          grep -F 'jar verified.' "$RUNNER_TEMP/shoebox-aab-signature.txt"
+          unzip -Z1 "$AAB" > "$RUNNER_TEMP/shoebox-aab-files.txt"
+          grep -Fx 'base/assets/models/ddcolor-tiny-mobile.onnx' "$RUNNER_TEMP/shoebox-aab-files.txt"
+          git -C app_src show -s --format='Shoebox Android beta source %H'
+
+      - name: Upload signed Shoebox AAB to private run artifacts
+        if: inputs.target_app == 'shoebox'
+        uses: actions/upload-artifact@v4
+        with:
+          name: shoebox-android-aab-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.config.outputs.aab_path }}
+          if-no-files-found: error
+          retention-days: 14
